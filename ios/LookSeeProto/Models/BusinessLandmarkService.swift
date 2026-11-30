@@ -678,6 +678,88 @@ final class BusinessLandmarkService {
         )
     }
 
+    // Keep assertion generation and its HTTP request serialized together.
+    // S3 uploads do not use this helper or hold the App Attest lock.
+    private func sendHardNegativeRequest(url: URL, body: Data) async throws -> (Data, URLResponse) {
+        let idToken = try await getCognitoIDToken()
+        try Task.checkCancellation()
+        await AppAttestGlobalLock.shared.acquire()
+
+        do {
+            try Task.checkCancellation()
+            let result = try await sendLockedHardNegativeRequest(
+                url: url, body: body, idToken: idToken
+            )
+            await AppAttestGlobalLock.shared.release()
+            return result
+        } catch {
+            await AppAttestGlobalLock.shared.release()
+            throw error
+        }
+    }
+
+    private func sendLockedHardNegativeRequest(
+        url: URL, body: Data, idToken: String
+    ) async throws -> (Data, URLResponse) {
+        var didRegister = false
+        if AppAttestService.shared.currentKeyId == nil {
+            await AppAttestService.shared.reauthenticateAndRegisterDevice(idToken: idToken)
+            didRegister = true
+        }
+
+        while true {
+            try Task.checkCancellation()
+            guard let keyId = AppAttestService.shared.currentKeyId, !keyId.isEmpty else {
+                throw NSError(
+                    domain: "LookSee.HardNegativeDeviceVerification", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey:
+                        "Device verification could not be completed. Please try again."]
+                )
+            }
+
+            // Sign exactly the bytes sent to the API. Never send an unsigned fallback.
+            let assertion = try await AppAttestService.shared.generateAssertion(for: body)
+            guard !assertion.isEmpty,
+                  AppAttestService.shared.currentKeyId == keyId else {
+                throw NSError(
+                    domain: "LookSee.HardNegativeDeviceVerification", code: 2,
+                    userInfo: [NSLocalizedDescriptionKey:
+                        "Device verification changed during the request. Please try again."]
+                )
+            }
+            try Task.checkCancellation()
+
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+            request.setValue(keyId, forHTTPHeaderField: "X-LookSee-App-Attest-KeyId")
+            request.setValue(assertion, forHTTPHeaderField: "X-LookSee-App-Attest")
+            request.setValue(
+                Data(SHA256.hash(data: body)).base64EncodedString(),
+                forHTTPHeaderField: "X-LookSee-App-Attest-Payload-Hash"
+            )
+
+            let result = try await URLSession.shared.data(for: request)
+            let status = (result.1 as? HTTPURLResponse)?.statusCode ?? -1
+            let responseText = String(data: result.0, encoding: .utf8) ?? ""
+            let rejectedDeviceKey = responseText.contains("Key ID mismatch")
+                || responseText.contains("Device not registered")
+                || responseText.contains("Device public key missing")
+
+            // Retry only an explicit pre-upload device-key rejection, once.
+            // Do not replay requests after transport errors or other API failures.
+            if status == 403 && rejectedDeviceKey && !didRegister {
+                didRegister = true
+                await AppAttestService.shared.reauthenticateAndRegisterDevice(idToken: idToken)
+                continue
+            }
+            return result
+        }
+    }
+
     private func initiateHardNegativeUpload(
         landmarkId: String,
         filename: String,
@@ -700,9 +782,9 @@ final class BusinessLandmarkService {
         )
 
         let requestBody = try JSONEncoder().encode(body)
-        let request = try await authorizedRequest(url: url, method: "POST", body: requestBody)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await sendHardNegativeRequest(
+            url: url, body: requestBody
+        )
 
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? ""
@@ -754,9 +836,9 @@ final class BusinessLandmarkService {
         )
 
         let requestBody = try JSONEncoder().encode(body)
-        let request = try await authorizedRequest(url: url, method: "POST", body: requestBody)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await sendHardNegativeRequest(
+            url: url, body: requestBody
+        )
 
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? ""

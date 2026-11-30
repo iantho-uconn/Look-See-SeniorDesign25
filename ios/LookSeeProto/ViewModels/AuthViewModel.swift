@@ -406,66 +406,140 @@ class AuthViewModel: ObservableObject {
         }
     }
 
-    func logScanHistory(landmarkId: String, label: String, location: String, latitude: Double, longitude: Double, imageUrl: String) async {
-        guard !userId.isEmpty else { return }
-        guard let url = URL(string: "https://d11vl3v9w133rh.cloudfront.net/history") else { return }
+    private func historyRequest(
+        url: URL,
+        method: String,
+        body: Data? = nil
+    ) async throws -> URLRequest {
+        let token = await fetchIdToken()
+        guard !token.isEmpty else {
+            throw URLError(.userAuthenticationRequired)
+        }
 
-        let bodyPayload: [String: Any] = [
-            "userId": userId,
-            "landmarkId": landmarkId,
-            "label": label,
-            "location": location,
-            "latitude": latitude,
-            "longitude": longitude,
-            "imageUrl": imageUrl
-        ]
-        
-        guard let bodyData = try? JSONSerialization.data(withJSONObject: bodyPayload) else { return }
-        let request = await authorizedJSONRequest(url: url, body: bodyData)
-        _ = try? await URLSession.shared.data(for: request)
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+        if body != nil {
+            request.setValue(
+                "application/json",
+                forHTTPHeaderField: "Content-Type"
+            )
+        }
+
+        await request.signWithAppAttest(idToken: token)
+        return request
+    }
+
+    func logScanHistory(
+        landmarkId: String,
+        label: String,
+        location: String,
+        latitude: Double,
+        longitude: Double,
+        imageUrl: String
+    ) async {
+        let requestedUserId = userId
+        guard !requestedUserId.isEmpty,
+              let url = URL(
+                  string: "https://d11vl3v9w133rh.cloudfront.net/history"
+              ) else { return }
+
+        do {
+            let payload: [String: Any] = [
+                "userId": requestedUserId,
+                "landmarkId": landmarkId,
+                "label": label,
+                "location": location,
+                "latitude": latitude,
+                "longitude": longitude,
+                "imageUrl": imageUrl
+            ]
+
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            let request = try await historyRequest(
+                url: url, method: "POST", body: body
+            )
+            guard userId == requestedUserId else { return }
+
+            let (_, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
+        } catch {
+            print("[History] Save failed: \(error.localizedDescription)")
+        }
     }
 
     func fetchScanHistory() async {
-        guard !userId.isEmpty else { return }
-        guard let url = URL(string: "https://d11vl3v9w133rh.cloudfront.net/history?userId=\(userId)") else { return }
+        let requestedUserId = userId
+        guard !requestedUserId.isEmpty else { return }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
+        var components = URLComponents(
+            string: "https://d11vl3v9w133rh.cloudfront.net/history"
+        )
+        components?.queryItems = [
+            URLQueryItem(name: "userId", value: requestedUserId)
+        ]
+        guard let url = components?.url else { return }
 
         do {
+            let request = try await historyRequest(url: url, method: "GET")
+            guard userId == requestedUserId else { return }
+
             let (data, response) = try await URLSession.shared.data(for: request)
-            if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 {
-                let items = try JSONDecoder().decode([ScanHistoryItem].self, from: data)
-                await MainActor.run {
-                    self.scanHistory = items
-                }
+            guard let http = response as? HTTPURLResponse,
+                  http.statusCode == 200 else {
+                throw URLError(.badServerResponse)
+            }
+
+            let items = try JSONDecoder().decode(
+                [ScanHistoryItem].self, from: data
+            )
+
+            await MainActor.run {
+                guard self.userId == requestedUserId else { return }
+                self.scanHistory = items
             }
         } catch {
-            print("❌ Failed to fetch scan history: \(error)")
+            print("[History] Fetch failed: \(error.localizedDescription)")
         }
     }
-    
+
     func deleteScanHistory(scannedAt: String) async {
-        guard !userId.isEmpty else { return }
-        
-        await MainActor.run {
-            self.scanHistory.removeAll { $0.scannedAt == scannedAt }
+        let requestedUserId = userId
+        guard !requestedUserId.isEmpty,
+              let url = URL(
+                  string: "https://d11vl3v9w133rh.cloudfront.net/history"
+              ) else { return }
+
+        do {
+            let body = try JSONSerialization.data(withJSONObject: [
+                "userId": requestedUserId,
+                "scannedAt": scannedAt
+            ])
+            let request = try await historyRequest(
+                url: url, method: "DELETE", body: body
+            )
+            guard userId == requestedUserId else { return }
+
+            let (_, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
+
+            await MainActor.run {
+                guard self.userId == requestedUserId else { return }
+                self.scanHistory.removeAll { $0.scannedAt == scannedAt }
+            }
+        } catch {
+            print("[History] Delete failed: \(error.localizedDescription)")
         }
-
-        guard let url = URL(string: "https://d11vl3v9w133rh.cloudfront.net/history") else { return }
-        var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-
-        let body: [String: Any] = [
-            "userId": userId,
-            "scannedAt": scannedAt
-        ]
-
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        _ = try? await URLSession.shared.data(for: request)
     }
-
     func cancelSubscription() async -> Bool {
         guard !isCancellingSubscription else { return false }
         cancellationError = ""
