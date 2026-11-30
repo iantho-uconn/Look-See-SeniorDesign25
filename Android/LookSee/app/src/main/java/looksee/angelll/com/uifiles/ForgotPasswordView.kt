@@ -132,7 +132,8 @@ fun ForgotPasswordView(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 20.dp)
+                .imePadding(),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
             item { Spacer(modifier = Modifier.height(8.dp)) }
@@ -208,7 +209,7 @@ fun ForgotPasswordView(
                                 Spacer(modifier = Modifier.height(12.dp))
                                 OutlinedTextField(
                                     value = newPassword,
-                                    onValueChange = { newPassword = it },
+                                    onValueChange = { newPassword = it.trimEnd() },
                                     placeholder = { Text("New password", color = Color.Gray) },
                                     visualTransformation = if (newPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                                     trailingIcon = {
@@ -232,7 +233,7 @@ fun ForgotPasswordView(
                                 Spacer(modifier = Modifier.height(12.dp))
                                 OutlinedTextField(
                                     value = confirmedPassword,
-                                    onValueChange = { confirmedPassword = it },
+                                    onValueChange = { confirmedPassword = it.trimEnd() },
                                     placeholder = { Text("Confirm new password", color = Color.Gray) },
                                     visualTransformation = if (confirmedPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                                     trailingIcon = {

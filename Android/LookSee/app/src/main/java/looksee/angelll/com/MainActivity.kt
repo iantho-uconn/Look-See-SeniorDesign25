@@ -4,20 +4,14 @@ import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge // 🚀 Added Edge-to-Edge import
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import com.amplifyframework.AmplifyException
 import com.amplifyframework.auth.cognito.AWSCognitoAuthPlugin
 import com.amplifyframework.core.Amplify
@@ -35,17 +29,21 @@ class MainActivity : ComponentActivity() {
     private val authViewModel: AuthViewModel by viewModels()
     private val authState: AuthState by viewModels()
 
+    companion object {
+        @Volatile
+        private var isAmplifyConfigured = false
+
+        @Volatile
+        private var isSentryConfigured = false
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        // 🚀 THE FIX: Forces Android Emulator networking to skip IPv6 lookups,
-        // instantly eliminating the 5-second timeout delay on AWS and Stripe requests.
         System.setProperty("java.net.preferIPv4Stack", "true")
-        
         super.onCreate(savedInstanceState)
 
-        // 🚀 THE FIX: Tell Android to stop blocking the status bars
         enableEdgeToEdge()
-
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+
         configureAmplify()
         configureSentry()
 
@@ -62,12 +60,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun configureAmplify() {
+        if (isAmplifyConfigured) return
         try {
             Amplify.addPlugin(AWSCognitoAuthPlugin())
             Amplify.addPlugin(AWSS3StoragePlugin())
             Amplify.configure(applicationContext)
+            isAmplifyConfigured = true
             Log.i("AmplifyEngine", "✅ Amplify configured")
         } catch (error: AmplifyException) {
+            isAmplifyConfigured = true
             Log.i("AmplifyEngine", "ℹ️ Amplify was already configured.")
         } catch (error: Exception) {
             Log.e("AmplifyEngine", "❌ Failed to configure Amplify", error)
@@ -75,12 +76,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun configureSentry() {
+        if (isSentryConfigured) return
         try {
-            SentryAndroid.init(this) { options ->
+            SentryAndroid.init(applicationContext) { options ->
                 options.dsn = BuildConfig.SENTRY_DSN
                 options.tracesSampleRate = 1.0
                 options.profilesSampleRate = 1.0
             }
+            isSentryConfigured = true
             Log.i("SentryEngine", "✅ Sentry configured")
         } catch (error: Exception) {
             Log.e("SentryEngine", "❌ Failed to configure Sentry", error)
@@ -114,11 +117,10 @@ enum class AppState {
 
 @Composable
 fun RootView(vm: AuthViewModel, authState: AuthState) {
-    var appState by remember { mutableStateOf(AppState.LoadingModel) }
-    val coroutineScope = rememberCoroutineScope()
+    var appState by rememberSaveable { mutableStateOf(AppState.LoadingModel) }
     val didSignOut by authState.didSignOut.collectAsState(initial = false)
-
     var selectedLandmark by remember { mutableStateOf<BusinessLandmark?>(null) }
+    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(didSignOut) {
         if (didSignOut) {
@@ -126,33 +128,36 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
         }
     }
 
-
     var isModelLoadingDone by remember { mutableStateOf(false) }
     var isAuthResolutionDone by remember { mutableStateOf(false) }
 
     fun advanceIfReady() {
         if (isModelLoadingDone && isAuthResolutionDone) {
+            Log.i("RootView", "✅ Both ready — advancing to .main")
             appState = AppState.Main
             isModelLoadingDone = false
             isAuthResolutionDone = false
         }
     }
 
-    var settingsStartWithSubscriptions by remember { mutableStateOf(false) }
+    var settingsStartWithSubscriptions by rememberSaveable { mutableStateOf(false) }
 
     when (appState) {
         AppState.LoadingModel -> {
             LaunchedEffect(Unit) {
-                vm.checkSession()
-                if (vm.isSignedIn) {
-                    authState.resolveTier()
+                coroutineScope.launch {
+                    vm.checkSession()
+                    if (vm.isSignedIn) {
+                        authState.resolveTier()
+                    }
+                    isAuthResolutionDone = true
+                    advanceIfReady()
                 }
-                isAuthResolutionDone = true
-                advanceIfReady()
             }
 
             ModelLoadingScreen(
                 onComplete = {
+                    Log.i("RootView", "🧠 Model loading finished")
                     isModelLoadingDone = true
                     advanceIfReady()
                 }
@@ -183,6 +188,7 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
         AppState.Settings -> {
             SettingsScreen(
                 vm = vm,
+                authState = authState,
                 startWithSubscriptions = settingsStartWithSubscriptions,
                 onDismiss = { appState = AppState.Main },
                 onNavigate = { route ->
@@ -221,7 +227,8 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
         }
 
         AppState.BusinessLandmarkDetail -> {
-            selectedLandmark?.let { landmark ->
+            val landmark = selectedLandmark
+            if (landmark != null) {
                 BusinessLandmarkDetailView(
                     vm = vm,
                     initialLandmark = landmark,
@@ -233,16 +240,25 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
                     onLandmarkDeleted = { appState = AppState.BusinessLandmarks },
                     onDismiss = { appState = AppState.BusinessLandmarks }
                 )
+            } else {
+                LaunchedEffect(Unit) {
+                    appState = AppState.BusinessLandmarks
+                }
             }
         }
 
         AppState.BusinessMediaHistory -> {
-            selectedLandmark?.let { landmark ->
+            val landmark = selectedLandmark
+            if (landmark != null) {
                 BusinessMediaHistoryView(
                     landmarkId = landmark.landmarkId,
                     landmarkLabel = landmark.label,
                     onBack = { appState = AppState.BusinessLandmarkDetail }
                 )
+            } else {
+                LaunchedEffect(Unit) {
+                    appState = AppState.BusinessLandmarks
+                }
             }
         }
 
@@ -265,12 +281,8 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
             GuestSignUpView(
                 vm = vm,
                 initialBusinessAccount = false,
-                onSignupSuccess = { email, wantsBusiness ->
-                    appState = AppState.LoadingModel
-                },
-                onGoToLogin = {
-                    appState = AppState.Login
-                },
+                onSignupSuccess = { _, _ -> appState = AppState.LoadingModel },
+                onGoToLogin = { appState = AppState.Login },
                 onDismiss = { appState = AppState.Main }
             )
         }
@@ -287,9 +299,7 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
         }
 
         AppState.ModelSelection -> {
-            ModelSelectionView(
-                onBack = { appState = AppState.DeepSettings }
-            )
+            ModelSelectionView(onBack = { appState = AppState.DeepSettings })
         }
 
         AppState.Archive -> {
@@ -341,21 +351,15 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
             SignupScreen(
                 vm = vm,
                 initialBusinessAccount = false,
-                onSignupSuccess = { email, wantsBusiness ->
-                    appState = AppState.LoadingModel
-                },
+                onSignupSuccess = { _, _ -> appState = AppState.LoadingModel },
                 onNavigate = { route ->
-                    if (route == "login") {
-                        appState = AppState.Login
-                    }
+                    if (route == "login") appState = AppState.Login
                 }
             )
         }
 
         AppState.ForgotPassword -> {
-            ForgotPasswordView(
-                onDismiss = { appState = AppState.Login }
-            )
+            ForgotPasswordView(onDismiss = { appState = AppState.Login })
         }
     }
 }
