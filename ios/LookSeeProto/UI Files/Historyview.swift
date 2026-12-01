@@ -73,8 +73,8 @@ struct HistoryView: View {
                                     selectedItem = item
                                 } label: {
                                     HStack(spacing: 14) {
-                                        // Thumbnail
-                                        if let imgUrl = item.imageUrl, let url = URL(string: imgUrl.replacingOccurrences(of: "looksee-app-uploads.s3.us-east-1.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net").replacingOccurrences(of: "looksee-app-uploads.s3.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net")), !imgUrl.isEmpty {
+                                        // Landmark Thumbnail
+                                        if let url = item.effectiveThumbnailURL {
                                             AsyncImage(url: url) { phase in
                                                 if let image = phase.image {
                                                     image.resizable().scaledToFill()
@@ -129,6 +129,9 @@ struct HistoryView: View {
                     }
                     .listStyle(.insetGrouped)
                 }
+                .refreshable {
+                    await vm.fetchScanHistory()
+                }
             }
         }
         .navigationTitle("Scan History")
@@ -176,6 +179,7 @@ struct HistoryDetailSheet: View {
     // UI State for live data
     @State private var liveDisplayName: String = ""
     @State private var liveDescription: String = "Loading details..."
+    @State private var liveThumbnailUrl: String = ""
     @State private var websiteUrl: String = ""
     @State private var promoName: String = ""
     @State private var promoDescription: String = ""
@@ -195,6 +199,19 @@ struct HistoryDetailSheet: View {
         return trimmed.isEmpty ? item.effectiveDisplayName : trimmed
     }
 
+    private var resolvedThumbnailURL: URL? {
+        let live = liveThumbnailUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !live.isEmpty {
+            let cdnString = live
+                .replacingOccurrences(of: "looksee-app-uploads.s3.us-east-1.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net")
+                .replacingOccurrences(of: "looksee-app-uploads.s3.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net")
+            if let url = URL(string: cdnString) {
+                return url
+            }
+        }
+        return item.effectiveThumbnailURL
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             Color(red: 0.12, green: 0.12, blue: 0.14).ignoresSafeArea()
@@ -203,7 +220,7 @@ struct HistoryDetailSheet: View {
                 // --- HEADER SECTION ---
                 VStack(alignment: .leading, spacing: 20) {
                     HStack(alignment: .center, spacing: 16) {
-                        if let imgUrl = item.imageUrl, let url = URL(string: imgUrl.replacingOccurrences(of: "looksee-app-uploads.s3.us-east-1.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net").replacingOccurrences(of: "looksee-app-uploads.s3.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net")), !imgUrl.isEmpty {
+                        if let url = resolvedThumbnailURL {
                             AsyncImage(url: url) { phase in
                                 if let image = phase.image {
                                     image.resizable().scaledToFill()
@@ -300,7 +317,10 @@ struct HistoryDetailSheet: View {
                                     .foregroundStyle(.white.opacity(0.8))
                                     .fixedSize(horizontal: false, vertical: true)
 
-                                if !promoImageUrl.isEmpty, let url = URL(string: promoImageUrl.replacingOccurrences(of: "looksee-app-uploads.s3.us-east-1.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net").replacingOccurrences(of: "looksee-app-uploads.s3.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net")) {
+                                if !promoImageUrl.isEmpty,
+                                   let url = URL(string: promoImageUrl
+                                    .replacingOccurrences(of: "looksee-app-uploads.s3.us-east-1.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net")
+                                    .replacingOccurrences(of: "looksee-app-uploads.s3.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net")) {
                                     AsyncImage(url: url) { phase in
                                         if let image = phase.image {
                                             image.resizable().scaledToFill()
@@ -354,7 +374,7 @@ struct HistoryDetailSheet: View {
             mLogo = cachedData["merchantLogoUrl"] as? String ?? ""
         }
 
-        // 2. Fetch the live display name, description, website, and promotions
+        // 2. Fetch the live display name, description, thumbnail, website, and promotions
         do {
             let liveInfo = try await LiveLandmarkInfoService().fetchLiveInfo(landmarkId: item.landmarkId, timeoutSeconds: 2.5)
             await MainActor.run {
@@ -362,6 +382,11 @@ struct HistoryDetailSheet: View {
                 if !fetchedName.isEmpty {
                     self.liveDisplayName = fetchedName
                     VariableContainer.shared.setDisplayName(landmarkId: item.landmarkId, displayName: fetchedName)
+                }
+
+                let fetchedThumb = liveInfo.thumbnailUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !fetchedThumb.isEmpty {
+                    self.liveThumbnailUrl = fetchedThumb
                 }
 
                 let fetchedDesc = liveInfo.shortDescription.trimmingCharacters(in: .whitespacesAndNewlines)

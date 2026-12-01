@@ -430,56 +430,57 @@ class AuthViewModel: ObservableObject {
     }
 
     func logScanHistory(
-    landmarkId: String,
-    label: String,
-    displayName: String? = nil,
-    location: String,
-    latitude: Double,
-    longitude: Double,
-    imageUrl: String
-) async {
-    let requestedUserId = userId
-    guard !requestedUserId.isEmpty,
-          let url = URL(
-              string: "https://d11vl3v9w133rh.cloudfront.net/history"
-          ) else { return }
+        landmarkId: String,
+        label: String,
+        displayName: String? = nil,
+        location: String,
+        latitude: Double,
+        longitude: Double,
+        imageUrl: String
+    ) async {
+        let requestedUserId = userId
+        guard !requestedUserId.isEmpty,
+              let url = URL(
+                  string: "https://d11vl3v9w133rh.cloudfront.net/history"
+              ) else { return }
 
-    let cleanedDisplayName = displayName?
-        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    let resolvedDisplayName = cleanedDisplayName.isEmpty
-        ? label
-        : cleanedDisplayName
+        let cleanedDisplayName = displayName?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedDisplayName = cleanedDisplayName.isEmpty
+            ? label
+            : cleanedDisplayName
 
-    do {
-        let payload: [String: Any] = [
-            "userId": requestedUserId,
-            "landmarkId": landmarkId,
-            "label": label,
-            "displayName": resolvedDisplayName,
-            "location": location,
-            "latitude": latitude,
-            "longitude": longitude,
-            "imageUrl": imageUrl
-        ]
+        do {
+            let payload: [String: Any] = [
+                "userId": requestedUserId,
+                "landmarkId": landmarkId,
+                "label": label,
+                "displayName": resolvedDisplayName,
+                "location": location,
+                "latitude": latitude,
+                "longitude": longitude,
+                "imageUrl": imageUrl
+            ]
 
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        let request = try await historyRequest(
-            url: url,
-            method: "POST",
-            body: body
-        )
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            let request = try await historyRequest(
+                url: url,
+                method: "POST",
+                body: body
+            )
 
-        guard userId == requestedUserId else { return }
+            guard userId == requestedUserId else { return }
 
-        let (_, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse,
-              (200...299).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
+            let (_, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
+        } catch {
+            print("[History] Save failed: \(error.localizedDescription)")
         }
-    } catch {
-        print("[History] Save failed: \(error.localizedDescription)")
     }
-}
+
     func fetchScanHistory() async {
         let requestedUserId = userId
         guard !requestedUserId.isEmpty else { return }
@@ -546,6 +547,7 @@ class AuthViewModel: ObservableObject {
             print("[History] Delete failed: \(error.localizedDescription)")
         }
     }
+
     func cancelSubscription() async -> Bool {
         guard !isCancellingSubscription else { return false }
         cancellationError = ""
@@ -911,6 +913,7 @@ struct ScanHistoryItem: Identifiable, Decodable {
     let latitude: String?
     let longitude: String?
     let imageUrl: String?
+    let thumbnailUrl: String?
 
     var effectiveDisplayName: String {
         let preferred = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -919,6 +922,18 @@ struct ScanHistoryItem: Identifiable, Decodable {
         }
         let fallback = landmarkLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         return fallback.isEmpty ? "Unknown Landmark" : fallback
+    }
+
+    var effectiveThumbnailURL: URL? {
+        let rawThumb = thumbnailUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawFallback = imageUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let chosen = !rawThumb.isEmpty ? rawThumb : rawFallback
+        guard !chosen.isEmpty else { return nil }
+
+        let cdnString = chosen
+            .replacingOccurrences(of: "looksee-app-uploads.s3.us-east-1.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net")
+            .replacingOccurrences(of: "looksee-app-uploads.s3.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net")
+        return URL(string: cdnString)
     }
 
     var latAsDouble: Double? {

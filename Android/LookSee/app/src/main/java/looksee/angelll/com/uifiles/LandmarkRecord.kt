@@ -499,6 +499,8 @@ fun LandmarkRecordScreen(
     val initialNullDouble: Double? = null
     var extractedLatitude by remember { mutableStateOf(initialNullDouble) }
     var extractedLongitude by remember { mutableStateOf(initialNullDouble) }
+    var hasAdjustedLocation by remember { mutableStateOf(false) }
+    var showLocationPicker by remember { mutableStateOf(false) }
     var isStitchingVideos by remember { mutableStateOf(false) }
     val initialNullResult: PositiveSubmissionResult? = null
     var completedPositiveResult by remember { mutableStateOf(initialNullResult) }
@@ -717,21 +719,22 @@ fun LandmarkRecordScreen(
                         }
                     }
 
-                    Surface(modifier = Modifier.padding(16.dp).fillMaxWidth(), color = Color(0xFF1C1C1E), shape = RoundedCornerShape(16.dp)) {
-                        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            Icon(Icons.Default.NearMe, contentDescription = null, tint = AppleBlue)
-                            Column {
-                                if (extractedLatitude != null && extractedLongitude != null) {
-                                    Text(String.format(Locale.US, "%.6f, %.6f", extractedLatitude, extractedLongitude), fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = Color.White)
-                                    Text("Location Locked", fontSize = 13.sp, color = Color.Gray)
-                                } else {
-                                    val fix = (locationState as? LookSeeLocationState.Ready)?.fix
-                                    if (fix != null) {
-                                        Text(String.format(Locale.US, "%.6f, %.6f", fix.latitude, fix.longitude), fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = Color.White)
-                                        Text("Accuracy: ±${fix.accuracyMeters.toInt()}m", fontSize = 13.sp, color = Color.Gray)
-                                    } else {
-                                        Text("Requesting location...", fontSize = 15.sp, color = Color.Gray)
-                                    }
+                    if (businessLandmarkId == null) {
+                        val latToDisplay = extractedLatitude ?: (locationState as? LookSeeLocationState.Ready)?.fix?.latitude ?: 0.0
+                        val lonToDisplay = extractedLongitude ?: (locationState as? LookSeeLocationState.Ready)?.fix?.longitude ?: 0.0
+                        if (latToDisplay != 0.0 && lonToDisplay != 0.0) {
+                            LandmarkLocationPreviewCard(
+                                latitude = latToDisplay,
+                                longitude = lonToDisplay,
+                                title = "Does this location look right?",
+                                subtitle = if (hasAdjustedLocation) "Custom pin confirmed. Tap to fine-tune again." else "Captured from GPS. Tap to adjust if you walked away.",
+                                onClick = { showLocationPicker = true }
+                            )
+                        } else {
+                            Surface(modifier = Modifier.padding(16.dp).fillMaxWidth(), color = Color(0xFF1C1C1E), shape = RoundedCornerShape(16.dp)) {
+                                Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    Icon(Icons.Default.NearMe, contentDescription = null, tint = AppleBlue)
+                                    Text("Requesting location...", fontSize = 15.sp, color = Color.Gray)
                                 }
                             }
                         }
@@ -1027,6 +1030,28 @@ fun LandmarkRecordScreen(
             text = { Text(limitAlertMessage, color = Color.LightGray) },
             confirmButton = { TextButton(onClick = { showLimitAlert = false }) { Text("OK", color = Color.White) } },
             containerColor = Color(0xFF1C1C1E)
+        )
+    }
+
+    if (showLocationPicker) {
+        val fix = (locationState as? LookSeeLocationState.Ready)?.fix
+        LandmarkLocationPickerSheet(
+            initialLatitude = extractedLatitude ?: fix?.latitude,
+            initialLongitude = extractedLongitude ?: fix?.longitude,
+            userLatitude = fix?.latitude,
+            userLongitude = fix?.longitude,
+            mode = LandmarkLocationPickerMode.UPLOAD,
+            navigationTitle = "Confirm Location",
+            confirmButtonTitle = "Save Location",
+            isSaving = false,
+            saveErrorMessage = null,
+            onConfirm = { lat, lon, _ ->
+                extractedLatitude = lat
+                extractedLongitude = lon
+                hasAdjustedLocation = true
+                showLocationPicker = false
+            },
+            onDismiss = { showLocationPicker = false }
         )
     }
 

@@ -950,44 +950,80 @@ private struct BusinessLandmarkRow: View {
         }
     }
 
-    private var landmarkInfoContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(landmark.effectiveDisplayName)
-                .font(.system(size: 18, weight: .bold, design: .rounded))
-                .foregroundColor(.primary)
-
-            Text(landmark.displayDescription)
-                .font(.system(size: 14, weight: .regular))
-                .foregroundColor(.secondary)
-                .lineLimit(2)
-
-            if let matchedPromotionTitle {
-                HStack(spacing: 6) {
-                    Image(systemName: "tag.fill")
-                    Text("Matched promotion: \(matchedPromotionTitle)").lineLimit(1)
+    @ViewBuilder
+    private var thumbnailView: some View {
+        if let url = landmark.normalizedThumbnailURL {
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    image
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ZStack {
+                        Color(uiColor: .tertiarySystemFill)
+                        Image(systemName: "photo")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .font(.system(size: 12, weight: .bold, design: .rounded))
-                .foregroundStyle(.orange)
             }
+            .frame(width: 52, height: 52)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(selectionColor.opacity(0.12))
+                Text(String(landmark.effectiveDisplayName.prefix(1)).uppercased())
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .foregroundStyle(selectionColor)
+            }
+            .frame(width: 52, height: 52)
+        }
+    }
 
-            HStack(spacing: 12) {
-                if landmark.promotionEnabled == true {
-                    HStack(spacing: 4) {
+    private var landmarkInfoContent: some View {
+        HStack(alignment: .top, spacing: 12) {
+            thumbnailView
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(landmark.effectiveDisplayName)
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+
+                Text(landmark.displayDescription)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+
+                if let matchedPromotionTitle {
+                    HStack(spacing: 6) {
                         Image(systemName: "tag.fill")
-                        Text("Promotions On")
+                        Text("Matched promotion: \(matchedPromotionTitle)").lineLimit(1)
                     }
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(Color.orange.opacity(0.15)).foregroundStyle(.orange).clipShape(Capsule())
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .foregroundStyle(.orange)
                 }
 
-                if let latitude = landmark.latitude, let longitude = landmark.longitude {
-                    HStack(spacing: 4) {
-                        Image(systemName: "location.fill")
-                        Text(String(format: "%.4f, %.4f", latitude, longitude))
+                HStack(spacing: 10) {
+                    if landmark.promotionEnabled == true {
+                        HStack(spacing: 4) {
+                            Image(systemName: "tag.fill")
+                            Text("Promotions On")
+                        }
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Color.orange.opacity(0.15)).foregroundStyle(.orange).clipShape(Capsule())
                     }
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+
+                    if let latitude = landmark.latitude, let longitude = landmark.longitude {
+                        HStack(spacing: 4) {
+                            Image(systemName: "location.fill")
+                            Text(String(format: "%.4f, %.4f", latitude, longitude))
+                        }
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                    }
                 }
             }
         }
@@ -997,12 +1033,12 @@ private struct BusinessLandmarkRow: View {
         let needsMoreMedia = (landmark.status == "NEEDS_MORE_MEDIA") && !isProcessingNewData
 
         VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
                 if isSelectionMode {
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 24, weight: .semibold))
                         .foregroundStyle(isSelected ? selectionColor : Color(uiColor: .tertiaryLabel))
-                        .padding(.top, 1)
+                        .padding(.top, 14)
                         .transition(.scale.combined(with: .opacity))
                 }
 
@@ -1045,7 +1081,7 @@ private struct BusinessLandmarkRow: View {
                     }
                 }
             }
-            .padding(20)
+            .padding(16)
 
             if needsMoreMedia {
                 Button {

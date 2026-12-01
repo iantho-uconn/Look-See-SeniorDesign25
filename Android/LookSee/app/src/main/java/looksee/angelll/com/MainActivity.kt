@@ -18,11 +18,11 @@ import com.amplifyframework.core.Amplify
 import com.amplifyframework.storage.s3.AWSS3StoragePlugin
 import io.sentry.android.core.SentryAndroid
 import kotlinx.coroutines.launch
+import looksee.angelll.com.models.BusinessLandmark
 import looksee.angelll.com.ui.theme.LookSeeTheme
+import looksee.angelll.com.uifiles.*
 import looksee.angelll.com.viewmodels.AuthState
 import looksee.angelll.com.viewmodels.AuthViewModel
-import looksee.angelll.com.uifiles.*
-import looksee.angelll.com.models.BusinessLandmark
 
 class MainActivity : ComponentActivity() {
 
@@ -124,19 +124,8 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
 
     LaunchedEffect(didSignOut) {
         if (didSignOut) {
+            authState.consumeSignOut()
             appState = AppState.LoadingModel
-        }
-    }
-
-    var isModelLoadingDone by remember { mutableStateOf(false) }
-    var isAuthResolutionDone by remember { mutableStateOf(false) }
-
-    fun advanceIfReady() {
-        if (isModelLoadingDone && isAuthResolutionDone) {
-            Log.i("RootView", "✅ Both ready — advancing to .main")
-            appState = AppState.Main
-            isModelLoadingDone = false
-            isAuthResolutionDone = false
         }
     }
 
@@ -144,25 +133,24 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
 
     when (appState) {
         AppState.LoadingModel -> {
+            // Launch in RootView's coroutineScope so auth/tier resolution finishes
+            // cleanly in the background even if the user taps "Continue without model" early.
             LaunchedEffect(Unit) {
                 coroutineScope.launch {
-                    vm.checkSession()
-                    if (vm.isSignedIn) {
-                        authState.resolveTier()
-                    }
-                    isAuthResolutionDone = true
-                    advanceIfReady()
+                    val signedIn = vm.checkSessionSync()
+                    authState.resolveTierSync(hasActiveSubscription = signedIn && vm.hasActiveSubscription)
+                    Log.i("RootView", "✅ Startup auth resolved (signedIn=$signedIn, sub=${vm.hasActiveSubscription})")
                 }
             }
 
             ModelLoadingScreen(
                 onComplete = {
-                    Log.i("RootView", "🧠 Model loading finished")
-                    isModelLoadingDone = true
-                    advanceIfReady()
+                    Log.i("RootView", "🧠 Model loading finished/bypassed — advancing to .main")
+                    appState = AppState.Main
                 }
             )
         }
+
         AppState.Main -> {
             ButtonsScreen(
                 vm = vm,
@@ -337,8 +325,10 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
                 onNavigate = { route ->
                     when (route) {
                         "main" -> {
-                            authState.resolveTier()
-                            appState = AppState.Main
+                            coroutineScope.launch {
+                                authState.resolveTierSync(hasActiveSubscription = vm.hasActiveSubscription)
+                                appState = AppState.Main
+                            }
                         }
                         "signup" -> appState = AppState.Signup
                         "forgot_password" -> appState = AppState.ForgotPassword

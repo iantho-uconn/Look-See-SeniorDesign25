@@ -146,7 +146,7 @@ fun BusinessPromotionEditor(
             item { LookSeeSectionHeader("Landmark") }
             item {
                 LookSeeCard(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    Text(landmark.label.ifEmpty { "Untitled Landmark" }, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
+                    Text(landmark.effectiveDisplayName, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
                     Text(landmark.landmarkId, fontSize = 12.sp, color = Color.Gray)
                 }
             }

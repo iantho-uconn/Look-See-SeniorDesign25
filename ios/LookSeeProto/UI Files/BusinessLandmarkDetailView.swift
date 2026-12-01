@@ -82,6 +82,14 @@ struct BusinessLandmarkDetailView: View {
     @State private var isSavingWebsiteUrl = false
     @State private var websiteUrlErrorMessage: String?
 
+    @State private var displayedThumbnailUrl: String
+    @State private var isUploadingThumbnail = false
+    @State private var thumbnailErrorMessage: String?
+    @State private var showThumbnailSourceDialog = false
+    @State private var showThumbnailCamera = false
+    @State private var showThumbnailLibrary = false
+    @State private var selectedThumbnailItem: PhotosPickerItem? = nil
+
     @FocusState private var IsKeyboard: Bool
 
     private let service = BusinessLandmarkService()
@@ -113,6 +121,9 @@ struct BusinessLandmarkDetailView: View {
         let initialWebsiteUrl = landmark.websiteUrl?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
+        let initialThumbnailUrl = landmark.thumbnailUrl?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
         let cachedInactive = VariableContainer.isLandmarkInactive(landmark.landmarkId)
         let cachedHidden = VariableContainer.isLandmarkHiddenOnMap(landmark.landmarkId)
         let initialActive: Bool
@@ -138,6 +149,7 @@ struct BusinessLandmarkDetailView: View {
         _displayedCleanFrameCount = State(initialValue: landmark.cleanFrameCount ?? 0)
         _displayedWebsiteUrl = State(initialValue: initialWebsiteUrl)
         _draftWebsiteUrl = State(initialValue: initialWebsiteUrl)
+        _displayedThumbnailUrl = State(initialValue: initialThumbnailUrl)
     }
 
     private func sanitizedErrorMessage(_ error: Error) -> String? {
@@ -159,9 +171,67 @@ struct BusinessLandmarkDetailView: View {
 
                 // MARK: - Header
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(displayedName.isEmpty ? "Untitled Landmark" : displayedName)
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
-                        .foregroundStyle(.primary)
+                    HStack(alignment: .center, spacing: 16) {
+                        ZStack {
+                            if let url = resolvedThumbnailURL {
+                                AsyncImage(url: url) { phase in
+                                    if let image = phase.image {
+                                        image.resizable().scaledToFill()
+                                    } else {
+                                        Color(uiColor: .tertiarySystemFill)
+                                    }
+                                }
+                            } else {
+                                Color(uiColor: .tertiarySystemFill)
+                                Image(systemName: "photo")
+                                    .font(.system(size: 24, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            if isUploadingThumbnail {
+                                Color.black.opacity(0.45)
+                                ProgressView().tint(.white)
+                            }
+                        }
+                        .frame(width: 72, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(displayedName.isEmpty ? "Untitled Landmark" : displayedName)
+                                .font(.system(size: 24, weight: .bold, design: .rounded))
+                                .foregroundStyle(.primary)
+
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                thumbnailErrorMessage = nil
+                                showThumbnailSourceDialog = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "photo.badge.plus")
+                                    Text(isUploadingThumbnail ? "Saving..." : "Edit Thumbnail")
+                                        .fontWeight(.bold)
+                                }
+                                .font(.system(size: 13, design: .rounded))
+                                .foregroundStyle(primaryColor)
+                                .padding(.vertical, 6)
+                                .padding(.horizontal, 12)
+                                .background(primaryColor.opacity(0.1))
+                                .clipShape(Capsule())
+                            }
+                            .disabled(isUploadingThumbnail)
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    if let thumbnailErrorMessage {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(.orange)
+                            Text(thumbnailErrorMessage)
+                                .font(.footnote.bold())
+                                .foregroundColor(.secondary)
+                        }
+                    }
 
                     Text(displayDescription)
                         .font(.system(size: 16, weight: .medium))
@@ -652,7 +722,7 @@ struct BusinessLandmarkDetailView: View {
                 } label: {
                     Label("Preview Popup", systemImage: "eye")
                 }
-                .disabled(isSavingDisplayName || isSavingDescription || isSavingWebsiteUrl || isSavingLocation || isSavingManagement || !savingPromotionIds.isEmpty)
+                .disabled(isSavingDisplayName || isSavingDescription || isSavingWebsiteUrl || isSavingLocation || isSavingManagement || isUploadingThumbnail || !savingPromotionIds.isEmpty)
             }
         }
         .sheet(isPresented: $isShowingPopupPreview) {
@@ -667,6 +737,44 @@ struct BusinessLandmarkDetailView: View {
         }
         .sheet(isPresented: $isEditingWebsiteUrl) {
             editWebsiteUrlSheet
+        }
+        .confirmationDialog(
+            "Update Landmark Thumbnail",
+            isPresented: $showThumbnailSourceDialog,
+            titleVisibility: .visible
+        ) {
+            Button("Take Photo") {
+                showThumbnailCamera = true
+            }
+            Button("Choose from Library") {
+                showThumbnailLibrary = true
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .sheet(isPresented: $showThumbnailCamera) {
+            PhotoPicker { image in
+                Task { await uploadNewThumbnail(image: image) }
+            }
+        }
+        .photosPicker(
+            isPresented: $showThumbnailLibrary,
+            selection: $selectedThumbnailItem,
+            matching: .images,
+            photoLibrary: .shared()
+        )
+        .onChange(of: selectedThumbnailItem) { _, newItem in
+            guard let newItem else { return }
+            selectedThumbnailItem = nil
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data) {
+                    await uploadNewThumbnail(image: image)
+                } else {
+                    await MainActor.run {
+                        thumbnailErrorMessage = "Could not load the selected photo."
+                    }
+                }
+            }
         }
         .sheet(isPresented: $isEditingLocation) {
             LandmarkLocationPickerSheet(
@@ -1529,6 +1637,68 @@ struct BusinessLandmarkDetailView: View {
                     websiteUrlErrorMessage = sanitizedErrorMessage(error)
                     isSavingWebsiteUrl = false
                 }
+            }
+        }
+    }
+
+    // MARK: - Thumbnail Editing
+
+    private var resolvedThumbnailURL: URL? {
+        let cleaned = displayedThumbnailUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        let cdnString = cleaned
+            .replacingOccurrences(of: "looksee-app-uploads.s3.us-east-1.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net")
+            .replacingOccurrences(of: "looksee-app-uploads.s3.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net")
+        return URL(string: cdnString)
+    }
+
+    private func makeThumbnailJPEGData(from image: UIImage) -> Data? {
+        let maxSide: CGFloat = 720
+        let size = image.size
+        let longest = max(size.width, size.height)
+        guard longest > 0 else { return nil }
+        if longest <= maxSide {
+            return image.jpegData(compressionQuality: 0.78)
+        }
+        let scale = maxSide / longest
+        let targetSize = CGSize(width: size.width * scale, height: size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        return resized.jpegData(compressionQuality: 0.78)
+    }
+
+    private func uploadNewThumbnail(image: UIImage) async {
+        guard !isUploadingThumbnail else { return }
+        guard let jpegData = makeThumbnailJPEGData(from: image) else {
+            await MainActor.run {
+                thumbnailErrorMessage = "Could not prepare the selected image."
+            }
+            return
+        }
+
+        await MainActor.run {
+            isUploadingThumbnail = true
+            thumbnailErrorMessage = nil
+        }
+
+        do {
+            let updatedLandmark = try await service.uploadLandmarkThumbnail(
+                landmarkId: landmark.landmarkId,
+                imageData: jpegData
+            )
+            await MainActor.run {
+                currentLandmark = updatedLandmark
+                displayedThumbnailUrl = updatedLandmark.thumbnailUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                onLandmarkUpdated(updatedLandmark)
+                NotificationCenter.default.post(name: Notification.Name("RefreshBusinessLandmarks"), object: nil)
+                isUploadingThumbnail = false
+            }
+        } catch {
+            await MainActor.run {
+                thumbnailErrorMessage = sanitizedErrorMessage(error) ?? "Could not update thumbnail. Please try again."
+                isUploadingThumbnail = false
             }
         }
     }

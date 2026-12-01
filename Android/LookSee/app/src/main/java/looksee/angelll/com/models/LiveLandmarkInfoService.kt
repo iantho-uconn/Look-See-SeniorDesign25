@@ -11,8 +11,11 @@ data class LiveLandmarkInfoResponse(
     val ok: Boolean? = null,
     val landmarkId: String = "",
     val label: String = "",
+    val displayName: String? = null,
     val shortDescription: String = "",
     val websiteUrl: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
     val isActive: Boolean = false,
     val promotionEnabled: Boolean = false,
     val activePromotion: LiveLandmarkPromotion? = null,
@@ -124,6 +127,15 @@ class LiveLandmarkInfoService private constructor(
 
         val decoded = gson.fromJson(response.bodyText, LiveLandmarkInfoResponse::class.java)
             ?: throw IllegalStateException("The live landmark response was empty.")
+            
+        if (decoded.latitude != null && decoded.longitude != null) {
+            looksee.angelll.com.uifiles.VariableContainer.shared.setCoordinates(
+                landmarkId = decoded.landmarkId,
+                latitude = decoded.latitude,
+                longitude = decoded.longitude
+            )
+        }
+
         val profile = decoded.toMerchantProfile()
         merchantCache.write(profile)
         _merchantProfile.value = profile

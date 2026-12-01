@@ -1,8 +1,5 @@
 package looksee.angelll.com.uifiles
 
-import looksee.angelll.com.subscription.SubscriptionAccountState
-import looksee.angelll.com.subscription.SubscriptionTab
-
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -63,7 +60,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import looksee.angelll.com.models.*
 import looksee.angelll.com.services.*
+import looksee.angelll.com.subscription.SubscriptionAccountState
 import looksee.angelll.com.subscription.SubscriptionPlans
+import looksee.angelll.com.subscription.SubscriptionTab
 import looksee.angelll.com.ui.theme.*
 import looksee.angelll.com.viewmodels.*
 
@@ -130,15 +129,19 @@ fun SettingsScreen(
         else "Verified Subscriber"
     }
 
-    // Sync user session / details on appear (matches iOS .task)
+    // Sync user session / details / tier on appear (matches iOS .task)
     LaunchedEffect(isFullyLoggedIn) {
         if (!presenter.justPurchased) {
             if (!isFullyLoggedIn) {
-                try { vm.checkSession() } catch (_: Exception) {}
+                try {
+                    val signedIn = vm.checkSessionSync()
+                    authState?.resolveTierSync(hasActiveSubscription = signedIn && vm.hasActiveSubscription)
+                } catch (_: Exception) {}
             } else {
                 try {
                     vm.fetchUserDetails()
-                    vm.fetchUserUsageStats()
+                    vm.fetchUserUsageStats(force = true)
+                    authState?.resolveTierSync(hasActiveSubscription = vm.hasActiveSubscription)
                 } catch (_: Exception) {}
             }
         }
@@ -151,15 +154,6 @@ fun SettingsScreen(
             presenter.showSignUpSheet = false
             delay(800)
             presenter.showSubscriptionFlow = true
-        }
-    }
-
-    // Dismiss Settings if user signed out from DeepSettings
-    LaunchedEffect(authState) {
-        authState?.didSignOut?.collect { signedOut ->
-            if (signedOut) {
-                onDismiss()
-            }
         }
     }
 
@@ -483,6 +477,21 @@ fun SettingsScreen(
                     }
                 }
 
+                if (isFullyLoggedIn) {
+                    Spacer(Modifier.height(24.dp))
+                    Button(
+                        onClick = { showSignOutAlert = true },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(56.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.1f))
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Default.ExitToApp, contentDescription = null, tint = Color.Red)
+                            Text("Sign Out", color = Color.Red, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        }
+                    }
+                }
+
                 Text(
                     text = "Copyright © 1999-2026 Information Outpost, LLC.  All rights reserved.",
                     fontSize = 10.sp,
@@ -517,6 +526,7 @@ fun SettingsScreen(
                     TextButton(onClick = {
                         showSignOutAlert = false
                         vm.signOut()
+                        authState?.signOut(skipAmplifySignOut = true)
                     }) { Text("Sign Out", color = Color.Red) }
                 },
                 dismissButton = {
@@ -1471,10 +1481,8 @@ fun DeepSettingsView(
             confirmButton = {
                 TextButton(onClick = {
                     showAlertSignOut = false
-                    coroutineScope.launch {
-                        vm.signOut()
-                        authState.signOut()
-                    }
+                    vm.signOut()
+                    authState.signOut(skipAmplifySignOut = true)
                 }) {
                     Text("Sign Out", color = Color.Red)
                 }

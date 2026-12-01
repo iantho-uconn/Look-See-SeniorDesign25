@@ -76,10 +76,50 @@ class SuppressionCache private constructor(context: Context) {
     @Synchronized
     fun getInitialModified(): Set<String> = locallyModifiedIds.toSet()
 
+    @Synchronized
+    fun getDisplayName(id: String): String? {
+        val trimmed = id.trim()
+        if (trimmed.isEmpty()) return null
+        return prefs.getString("${DISPLAY_NAME_PREFIX}${trimmed}", null)
+    }
+
+    fun setDisplayName(id: String, displayName: String) {
+        val trimmed = id.trim()
+        val nameTrimmed = displayName.trim()
+        if (trimmed.isEmpty() || nameTrimmed.isEmpty()) return
+        scope.launch {
+            prefs.edit().putString("${DISPLAY_NAME_PREFIX}${trimmed}", nameTrimmed).apply()
+        }
+    }
+
+    @Synchronized
+    fun getCoordinates(id: String): Pair<Double, Double>? {
+        val trimmed = id.trim()
+        if (trimmed.isEmpty()) return null
+        val lat = prefs.getFloat("${LAT_PREFIX}${trimmed}", Float.NaN)
+        val lon = prefs.getFloat("${LON_PREFIX}${trimmed}", Float.NaN)
+        if (lat.isNaN() || lon.isNaN()) return null
+        return Pair(lat.toDouble(), lon.toDouble())
+    }
+
+    fun setCoordinates(id: String, latitude: Double, longitude: Double) {
+        val trimmed = id.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            prefs.edit()
+                .putFloat("${LAT_PREFIX}${trimmed}", latitude.toFloat())
+                .putFloat("${LON_PREFIX}${trimmed}", longitude.toFloat())
+                .apply()
+        }
+    }
+
     companion object {
         private const val INACTIVE_KEY = "looksee_inactive_landmark_ids"
         private const val HIDDEN_KEY = "looksee_hidden_map_landmark_ids"
         private const val MODIFIED_KEY = "looksee_locally_modified_landmark_ids"
+        private const val DISPLAY_NAME_PREFIX = "looksee_display_name_"
+        private const val LAT_PREFIX = "looksee_lat_"
+        private const val LON_PREFIX = "looksee_lon_"
 
         @Volatile
         private var INSTANCE: SuppressionCache? = null

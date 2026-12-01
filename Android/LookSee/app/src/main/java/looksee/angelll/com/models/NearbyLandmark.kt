@@ -3,6 +3,7 @@ package looksee.angelll.com.models
 data class NearbyLandmark(
     val landmarkId: String = "",
     val label: String = "",
+    val displayName: String? = null,
     val shortDescription: String = "",
     val latitude: Double = 0.0,
     val longitude: Double = 0.0,
@@ -28,6 +29,13 @@ data class NearbyLandmark(
 ) {
     val id: String
         get() = landmarkId
+
+    val effectiveDisplayName: String get() {
+        val preferred = displayName?.trim() ?: ""
+        if (preferred.isNotEmpty()) return preferred
+        val fallback = label.trim()
+        return fallback.ifEmpty { "Untitled Landmark" }
+    }
 }
 
 data class NearbyLandmarksRequest(

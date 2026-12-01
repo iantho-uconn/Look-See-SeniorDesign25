@@ -64,13 +64,13 @@ class BusinessAnalyticsViewModel : ViewModel() {
     val totalViews: Int get() = data.sumOf { it.totalClicks }
 
     val topLandmark: String
-        get() = if (totalViews > 0) data.maxByOrNull { it.totalClicks }?.label ?: "N/A" else "N/A"
+        get() = if (totalViews > 0) data.maxByOrNull { it.totalClicks }?.effectiveDisplayName ?: "N/A" else "N/A"
 
     val activeLandmarksWithViews: List<LandmarkAnalyticsData>
         get() = data.filter { it.totalClicks > 0 }.sortedByDescending { it.totalClicks }
 
     val sortedLandmarks: List<LandmarkAnalyticsData>
-        get() = data.sortedWith(compareByDescending<LandmarkAnalyticsData> { it.totalClicks }.thenBy { it.label })
+        get() = data.sortedWith(compareByDescending<LandmarkAnalyticsData> { it.totalClicks }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.effectiveDisplayName })
 
     val timeSeriesData: List<TimeSeriesPoint>
         get() {
@@ -484,7 +484,7 @@ private fun DonutChartWithLegend(
                                     .background(palette[colorIdx % palette.size], CircleShape)
                             )
                             Text(
-                                text = item.label.ifEmpty { "Untitled" },
+                                text = item.effectiveDisplayName,
                                 fontSize = 12.sp,
                                 color = Color.LightGray,
                                 maxLines = 1,
@@ -545,7 +545,7 @@ private fun LeaderboardSection(viewModel: BusinessAnalyticsViewModel, primaryCol
                         modifier = Modifier.width(24.dp)
                     )
                     Text(
-                        if (landmark.label.isEmpty()) "Untitled Landmark" else landmark.label,
+                        landmark.effectiveDisplayName,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
@@ -612,10 +612,18 @@ data class AnalyticsResponse(
 data class LandmarkAnalyticsData(
     @SerializedName("landmarkId") val landmarkId: String = "",
     @SerializedName("label") val label: String = "",
+    @SerializedName("displayName") val displayName: String? = null,
     @SerializedName("totalClicks") val totalClicks: Int = 0,
     @SerializedName("dailyData") val dailyData: List<DailyClickPoint> = emptyList()
 ) {
     val id: String get() = landmarkId
+
+    val effectiveDisplayName: String get() {
+        val preferred = displayName?.trim() ?: ""
+        if (preferred.isNotEmpty()) return preferred
+        val fallback = label.trim()
+        return fallback.ifEmpty { "Untitled Landmark" }
+    }
 }
 
 data class DailyClickPoint(

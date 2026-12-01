@@ -77,7 +77,9 @@ data class Detection(
 
     fun displayLabel(
         store: LandmarkManifestStore = LandmarkManifestStore.shared,
-    ): String = displayLabelOverride ?: landmarkEntry(store)?.label ?: "Class $classIndex"
+    ): String {
+        return VariableContainer.getDisplayName(id) ?: displayLabelOverride ?: landmarkEntry(store)?.label ?: "Class $classIndex"
+    }
 }
 
 class DetectionTracker(
@@ -447,7 +449,7 @@ class Detector internal constructor(
         _currentLabel.value = strongest?.displayLabel(manifestStore)
 
         if (strongest != null) {
-            val cooldownKey = strongest.displayLabel(manifestStore)
+            val cooldownKey = strongest.landmarkEntry(manifestStore)?.landmarkId ?: strongest.displayLabel(manifestStore)
             val lastNotifiedAt = notificationCooldowns[cooldownKey] ?: Long.MIN_VALUE
             if (lastNotifiedAt == Long.MIN_VALUE || eventTimeMillis - lastNotifiedAt > NOTIFICATION_COOLDOWN_MILLIS) {
                 notificationCooldowns[cooldownKey] = eventTimeMillis
@@ -631,14 +633,19 @@ class Detector internal constructor(
     private fun proximityFilter(detections: List<Detection>, manifest: ClusterLandmarkManifest?): List<Detection> {
         val userLoc = userLocation
         if (manifest == null || userLoc == null) return detections
-
+        
         return detections.filter { detection ->
             val objectInfo = manifest.landmark(detection.classIndex) ?: return@filter true
-
+            val landmarkId = objectInfo.landmarkId
+            
+            val overrides = VariableContainer.getCoordinates(landmarkId)
+            val finalLat = overrides?.first ?: objectInfo.latitude
+            val finalLon = overrides?.second ?: objectInfo.longitude
+            
             val results = FloatArray(1)
             android.location.Location.distanceBetween(
                 userLoc.latitude, userLoc.longitude,
-                objectInfo.latitude, objectInfo.longitude,
+                finalLat, finalLon,
                 results
             )
             val distanceMeters = results[0]

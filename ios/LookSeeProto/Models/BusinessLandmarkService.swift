@@ -35,6 +35,7 @@ struct BusinessLandmark: Codable, Identifiable, Hashable {
     let displayName: String?
     let shortDescription: String?
     let websiteUrl: String?
+    let thumbnailUrl: String?
     let latitude: Double?
     let longitude: Double?
     let promotion: String?
@@ -61,6 +62,7 @@ struct BusinessLandmark: Codable, Identifiable, Hashable {
         displayName: String? = nil,
         shortDescription: String?,
         websiteUrl: String?,
+        thumbnailUrl: String? = nil,
         latitude: Double?,
         longitude: Double?,
         promotion: String?,
@@ -84,6 +86,7 @@ struct BusinessLandmark: Codable, Identifiable, Hashable {
         self.displayName = displayName
         self.shortDescription = shortDescription
         self.websiteUrl = websiteUrl
+        self.thumbnailUrl = thumbnailUrl
         self.latitude = latitude
         self.longitude = longitude
         self.promotion = promotion
@@ -104,6 +107,16 @@ struct BusinessLandmark: Codable, Identifiable, Hashable {
     }
 
     var id: String { landmarkId }
+
+    var normalizedThumbnailURL: URL? {
+        guard let raw = thumbnailUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let cdnString = raw
+            .replacingOccurrences(of: "looksee-app-uploads.s3.us-east-1.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net")
+            .replacingOccurrences(of: "looksee-app-uploads.s3.amazonaws.com", with: "d1fjsmhmay9z6x.cloudfront.net")
+        return URL(string: cdnString)
+    }
 
     var effectiveDisplayName: String {
         let preferred = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -269,6 +282,7 @@ private struct BusinessLandmarkPatchBody: Encodable {
     let displayName: String?
     let shortDescription: String?
     let websiteUrl: String?
+    let thumbnailUrl: String?
     let latitude: Double?
     let longitude: Double?
     let isActive: Bool?
@@ -398,6 +412,7 @@ final class BusinessLandmarkService {
                 displayName: displayName,
                 shortDescription: nil,
                 websiteUrl: nil,
+                thumbnailUrl: nil,
                 latitude: nil,
                 longitude: nil,
                 isActive: nil,
@@ -417,6 +432,7 @@ final class BusinessLandmarkService {
                 displayName: nil,
                 shortDescription: shortDescription,
                 websiteUrl: nil,
+                thumbnailUrl: nil,
                 latitude: nil,
                 longitude: nil,
                 isActive: nil,
@@ -438,6 +454,7 @@ final class BusinessLandmarkService {
                 displayName: nil,
                 shortDescription: nil,
                 websiteUrl: nil,
+                thumbnailUrl: nil,
                 latitude: latitude,
                 longitude: longitude,
                 isActive: nil,
@@ -459,6 +476,7 @@ final class BusinessLandmarkService {
                 displayName: nil,
                 shortDescription: nil,
                 websiteUrl: nil,
+                thumbnailUrl: nil,
                 latitude: nil,
                 longitude: nil,
                 isActive: isActive,
@@ -478,12 +496,77 @@ final class BusinessLandmarkService {
                 displayName: nil,
                 shortDescription: nil,
                 websiteUrl: websiteUrl,
+                thumbnailUrl: nil,
                 latitude: nil,
                 longitude: nil,
                 isActive: nil,
                 isVisibleOnMap: nil,
                 promotionEnabled: nil
             )
+        )
+    }
+
+    func updateThumbnailUrl(
+        landmarkId: String,
+        thumbnailUrl: String
+    ) async throws -> BusinessLandmark {
+        return try await patchBusinessLandmark(
+            landmarkId: landmarkId,
+            body: BusinessLandmarkPatchBody(
+                displayName: nil,
+                shortDescription: nil,
+                websiteUrl: nil,
+                thumbnailUrl: thumbnailUrl,
+                latitude: nil,
+                longitude: nil,
+                isActive: nil,
+                isVisibleOnMap: nil,
+                promotionEnabled: nil
+            )
+        )
+    }
+
+    func uploadLandmarkThumbnail(
+        landmarkId: String,
+        imageData: Data
+    ) async throws -> BusinessLandmark {
+        let user = try await Amplify.Auth.getCurrentUser()
+        let initURL = baseURL.appendingPathComponent("checkout")
+        let initPayload: [String: Any] = [
+            "purchaseType": "init_image_upload",
+            "userId": user.userId,
+            "role": "landmark_thumbnail",
+            "contentType": "image/jpeg"
+        ]
+        let initBody = try JSONSerialization.data(withJSONObject: initPayload)
+        let initRequest = try await authorizedRequest(url: initURL, method: "POST", body: initBody)
+
+        let (data, response) = try await URLSession.shared.data(for: initRequest)
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
+        let responseBody = String(data: data, encoding: .utf8) ?? ""
+        guard (200...299).contains(statusCode) else {
+            throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
+        }
+
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let uploadUrlDict = json["uploadUrl"] as? [String: Any],
+              let urlString = uploadUrlDict["url"] as? String,
+              let fields = uploadUrlDict["fields"] as? [String: String],
+              let finalImageUrl = json["finalImageUrl"] as? String else {
+            throw BusinessLandmarkServiceError.invalidUploadURL
+        }
+
+        let presignedPost = S3PresignedPost(url: urlString, fields: fields)
+        try await uploadToPresignedURL(
+            uploadUrl: presignedPost,
+            contentType: "image/jpeg",
+            filename: "thumbnail.jpg",
+            data: imageData
+        )
+
+        return try await updateThumbnailUrl(
+            landmarkId: landmarkId,
+            thumbnailUrl: finalImageUrl
         )
     }
 

@@ -188,6 +188,18 @@ class BusinessLandmarkService internal constructor(
             responseType = BusinessLandmarkListResponse::class.java,
         )
 
+    suspend fun updateDisplayName(landmarkId: String, displayName: String): BusinessLandmark =
+        patchBusinessLandmark(
+            landmarkId,
+            BusinessLandmarkPatchBody(displayName = displayName)
+        )
+
+    suspend fun updateLocation(landmarkId: String, latitude: Double, longitude: Double, isVisibleOnMap: Boolean? = null): BusinessLandmark =
+        patchBusinessLandmark(
+            landmarkId,
+            BusinessLandmarkPatchBody(latitude = latitude, longitude = longitude, isVisibleOnMap = isVisibleOnMap)
+        )
+
     suspend fun updateShortDescription(landmarkId: String, shortDescription: String): BusinessLandmark = patchBusinessLandmark(
         landmarkId, BusinessLandmarkPatchBody(shortDescription = shortDescription),
     )
@@ -488,8 +500,11 @@ class BusinessLandmarkService internal constructor(
     private data class PositiveUploadCompleteBody(val submissionId: String, val s3Key: String)
 
     private data class BusinessLandmarkPatchBody(
+        val displayName: String? = null,
         val shortDescription: String? = null,
         val websiteUrl: String? = null,
+        val latitude: Double? = null,
+        val longitude: Double? = null,
         val isActive: Boolean? = null,
         val isVisibleOnMap: Boolean? = null,
         val promotionEnabled: Boolean? = null,
@@ -536,14 +551,25 @@ data class BusinessLandmarkUpdateResponse(val ok: Boolean = false, val item: Bus
 data class BusinessLandmarkDeleteResponse(val ok: Boolean = false, val message: String? = null, val landmarkId: String = "", val status: String? = null)
 
 data class BusinessLandmark(
-    val landmarkId: String = "", val label: String = "", val shortDescription: String? = null, val websiteUrl: String? = null,
+    val landmarkId: String = "", val label: String = "", val displayName: String? = null, val shortDescription: String? = null, val websiteUrl: String? = null,
     val latitude: Double? = null, val longitude: Double? = null, val promotion: String? = null, val promotionEnabled: Boolean? = null,
-    val isActive: Boolean? = null, val isVisibleOnMap: Boolean? = null, val userEmail: String? = null, val ownerUserId: String? = null,
+    val isActive: Boolean? = null, val isVisibleOnMap: Boolean? = null, val isTrained: Boolean? = null, val userEmail: String? = null, val ownerUserId: String? = null,
     val createdByUserId: String? = null, val createdAt: String? = null, val updatedAt: String? = null, val ownershipUpdatedAt: String? = null,
     val status: String? = null, val cleanFrameCount: Int? = null, val requiredFrames: Int? = null, val secondsNeeded: Int? = null,
 ) {
     val id: String get() = landmarkId
+    val effectiveDisplayName: String get() {
+        val preferred = displayName?.trim() ?: ""
+        if (preferred.isNotEmpty()) return preferred
+        val fallback = label.trim()
+        return fallback.ifEmpty { "Untitled Landmark" }
+    }
     val displayDescription: String get() = shortDescription?.trim()?.takeIf(String::isNotEmpty) ?: "No description available."
+    val isAlreadyTrained: Boolean get() {
+        if (isTrained == true) return true
+        val normalized = status?.trim()?.uppercase() ?: ""
+        return normalized == "ACTIVE" || normalized == "INACTIVE"
+    }
     val displayStatus: String get() = when (status) {
         "NEEDS_MORE_MEDIA" -> "Action Needed"
         "PREPARING_DATA" -> "Preparing Data"

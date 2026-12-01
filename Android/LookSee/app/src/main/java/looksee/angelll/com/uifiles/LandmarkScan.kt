@@ -124,6 +124,7 @@ fun LandmarkScan(
                         vm.logScanHistory(
                             landmarkId = landmarkId,
                             label = liveInfo.label.ifBlank { label },
+                            displayName = liveInfo.displayName,
                             location = realAddress,
                             latitude = lat,
                             longitude = lon,
@@ -192,6 +193,7 @@ fun LandmarkScan(
                 vm.logScanHistory(
                     landmarkId = lId,
                     label = displayLabel,
+                    displayName = VariableContainer.getDisplayName(lId),
                     location = locationFallback,
                     latitude = lat,
                     longitude = lon,
@@ -345,7 +347,11 @@ private fun applyLiveInfo(
     landmarkId: String,
     infoView: VariableContainer
 ): Boolean {
-    if (liveInfo.label.isNotBlank()) infoView.landmarkName = liveInfo.label
+    if (!liveInfo.displayName.isNullOrBlank()) {
+        infoView.landmarkName = liveInfo.displayName
+    } else if (liveInfo.label.isNotBlank()) {
+        infoView.landmarkName = liveInfo.label
+    }
     if (liveInfo.shortDescription.isNotBlank()) infoView.landmarkDescription = liveInfo.shortDescription
     infoView.landmarkWebsiteUrl = liveInfo.websiteUrl ?: ""
 

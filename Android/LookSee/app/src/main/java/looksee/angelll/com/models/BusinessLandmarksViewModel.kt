@@ -114,6 +114,6 @@ class BusinessLandmarksViewModel(
 
     private companion object {
         fun sorted(items: List<BusinessLandmark>): List<BusinessLandmark> =
-            items.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+            items.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.effectiveDisplayName })
     }
 }

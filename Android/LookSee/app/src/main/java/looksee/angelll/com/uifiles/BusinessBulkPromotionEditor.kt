@@ -394,6 +394,8 @@ fun BusinessBulkPromotionEditor(
             DatePicker(state = datePickerState)
         }
     }
-}private fun displayLabel(landmark: BusinessLandmark): String {
-    return if (landmark.label.isEmpty()) "Untitled Landmark" else landmark.label
+}
+
+private fun displayLabel(landmark: BusinessLandmark): String {
+    return landmark.effectiveDisplayName
 }

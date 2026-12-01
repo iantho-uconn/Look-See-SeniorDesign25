@@ -132,7 +132,7 @@ fun BusinessLandmarksView(
     }
 
     fun matchedPromotionTitle(landmark: BusinessLandmark): String? {
-        if (cleanedSearchText.isEmpty() || landmark.label.contains(cleanedSearchText, ignoreCase = true)) return null
+        if (cleanedSearchText.isEmpty() || landmark.effectiveDisplayName.contains(cleanedSearchText, ignoreCase = true)) return null
         return searchablePromotionTitles(landmark).firstOrNull { it.contains(cleanedSearchText, ignoreCase = true) }
     }
 
@@ -145,15 +145,15 @@ fun BusinessLandmarksView(
             landmarks
         } else {
             val labelMatches = landmarks.filter {
-                it.label.contains(cleanedSearchText, ignoreCase = true)
-            }.sortedBy { it.label.lowercase(Locale.getDefault()) }
+                it.effectiveDisplayName.contains(cleanedSearchText, ignoreCase = true)
+            }.sortedBy { it.effectiveDisplayName.lowercase(Locale.getDefault()) }
 
             val promoMatches = landmarks.filter { landmark ->
-                !landmark.label.contains(cleanedSearchText, ignoreCase = true) &&
+                !landmark.effectiveDisplayName.contains(cleanedSearchText, ignoreCase = true) &&
                         searchablePromotionTitles(landmark).any { title ->
                             title.contains(cleanedSearchText, ignoreCase = true)
                         }
-            }.sortedBy { it.label.lowercase(Locale.getDefault()) }
+            }.sortedBy { it.effectiveDisplayName.lowercase(Locale.getDefault()) }
 
             labelMatches + promoMatches
         }
@@ -198,7 +198,7 @@ fun BusinessLandmarksView(
         infoView.presentNearbyLandmark(
             landmark = NearbyLandmark(
                 landmarkId = landmark.landmarkId,
-                label = landmark.label,
+                label = landmark.effectiveDisplayName,
                 shortDescription = landmark.shortDescription ?: "",
                 latitude = landmark.latitude ?: 0.0,
                 longitude = landmark.longitude ?: 0.0,
@@ -835,7 +835,7 @@ private fun BusinessLandmarkRowWrapper(
 
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = landmark.label.ifEmpty { "Untitled Landmark" },
+                        text = landmark.effectiveDisplayName,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White

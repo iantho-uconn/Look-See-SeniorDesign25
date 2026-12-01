@@ -4,13 +4,15 @@ import hashlib
 import math
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 from collections import defaultdict
+from urllib.parse import urlparse
 
 from deletion_guard import DeletionGuard, DeletionBlocked
 from training_progress import packaging_progress, validate_run
 import boto3
 from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
 
 guard = DeletionGuard()
 s3 = boto3.client("s3")
@@ -46,6 +48,8 @@ MIN_IMAGES_PER_CLASS = int(os.environ.get("MIN_IMAGES_PER_CLASS", "1500"))
 
 LANDMARKS_TABLE = os.environ.get("LANDMARKS_TABLE", "LookSeeLandmarks")
 PUBLISHED_CLUSTER_MAPPINGS_TABLE = os.environ.get("PUBLISHED_CLUSTER_MAPPINGS_TABLE", "LookSeePublishedClusterMappings")
+MODEL_VERSIONS_TABLE = os.environ.get("MODEL_VERSIONS_TABLE", "LookSeeModelVersions")
+ACTIVE_DEPLOYMENT_ID = os.environ.get("ACTIVE_DEPLOYMENT_ID", "ACTIVE_DEPLOYMENT_IOS")
 MAPPING_VERSION = os.environ.get("MAPPING_VERSION", "").strip()
 SOURCE_MAPPING_REVISION = os.environ.get("SOURCE_MAPPING_REVISION", "").strip()
 ONLY_DIRTY = os.environ.get("ONLY_DIRTY", "false").lower() == "true"
@@ -191,16 +195,142 @@ def account_for_deleted_members(mapping_items):
     ]
     return remaining, exclusions, skips
 
+def get_active_model_lookup() -> Dict[int, str]:
+    """Read ACTIVE_DEPLOYMENT_IOS so ONLY_DIRTY can validate carried-forward models before training."""
+    table = dynamodb.Table(MODEL_VERSIONS_TABLE)
+    try:
+        current = table.get_item(
+            Key={"modelVersionId": ACTIVE_DEPLOYMENT_ID},
+            ConsistentRead=True,
+        ).get("Item")
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "AccessDeniedException":
+            raise RuntimeError(
+                f"ECS task role lacks dynamodb:GetItem permission on table {MODEL_VERSIONS_TABLE}. "
+                f"Grant inline dynamodb:GetItem on {MODEL_VERSIONS_TABLE} before running with ONLY_DIRTY=true."
+            ) from exc
+        raise
+
+    if not current:
+        print(f"[Packager] WARNING: Could not find {ACTIVE_DEPLOYMENT_ID} in {MODEL_VERSIONS_TABLE}. All clusters will be forced dirty.")
+        return {}
+
+    cluster_ids = current.get("clusterIds", [])
+    model_ids = current.get("clusterModelVersionIds", [])
+    return {
+        int(c_id): str(m_id)
+        for c_id, m_id in zip(cluster_ids, model_ids)
+    }
+
+def validate_carry_forward_cluster(
+    cluster_id: int,
+    active_model_lookup: Dict[int, str],
+    full_snapshot_map: Dict[str, int],
+    cluster_remaining_lids: Set[str],
+    landmark_id_to_metadata: Dict[str, dict],
+) -> Optional[str]:
+    """
+    Proactively mirror FinalizationGuard.validate_model for a clean cluster
+    that would otherwise be carried forward from ACTIVE_DEPLOYMENT_IOS.
+    Returns None if safe to carry forward, or a reason string to force dirty.
+    """
+    model_id = active_model_lookup.get(cluster_id)
+    if not model_id:
+        return f"no model in {ACTIVE_DEPLOYMENT_ID}"
+
+    versions_table = dynamodb.Table(MODEL_VERSIONS_TABLE)
+    item = versions_table.get_item(
+        Key={"modelVersionId": model_id},
+        ConsistentRead=True,
+    ).get("Item")
+    if not item or item.get("modelVersionId") != model_id:
+        return f"missing model record {model_id}"
+
+    raw_cid = item.get("clusterId")
+    if item.get("recordType") != "CLUSTER_MODEL" or raw_cid is None or int(raw_cid) != cluster_id:
+        return f"invalid cluster model binding on {model_id}"
+
+    uri = urlparse(str(item.get("modelArtifactS3Uri", "")))
+    if uri.scheme != "s3" or not uri.netloc or not uri.path:
+        return f"missing model artifact S3 URI on {model_id}"
+    if uri.netloc != BUCKET:
+        return f"model bucket {uri.netloc} differs from run bucket {BUCKET}"
+
+    key = item.get("landmarkManifestKey")
+    prefix = item.get("datasetPrefix")
+    if not isinstance(prefix, str) or not prefix or key != prefix.rstrip("/") + "/landmark-manifest.json":
+        return f"missing or mismatched landmarkManifestKey on {model_id}"
+
+    try:
+        obj = s3.get_object(Bucket=uri.netloc, Key=key)
+        body = obj["Body"]
+        try:
+            manifest = json.loads(body.read())
+        finally:
+            body.close()
+    except Exception as exc:
+        return f"failed to read s3://{uri.netloc}/{key}: {exc}"
+
+    for field in ("trainingRunId", "mappingVersion", "sourceMappingRevision"):
+        if not item.get(field) or manifest.get(field) != item[field]:
+            return f"manifest identity mismatch ({field}) on {model_id}"
+
+    if manifest.get("schemaVersion") != LANDMARK_MANIFEST_SCHEMA_VERSION or manifest.get("clusterId") != cluster_id:
+        return f"manifest schema or cluster mismatch on {model_id}"
+
+    names = item.get("classNames")
+    entries = manifest.get("landmarks")
+    if not isinstance(names, list) or not names or not isinstance(entries, dict):
+        return f"missing class membership on {model_id}"
+    if manifest.get("classCount") != len(names) or set(entries) != {str(i) for i in range(len(names))}:
+        return f"class count/index mismatch on {model_id}"
+
+    model_lids: Set[str] = set()
+    for i, name in enumerate(names):
+        row = entries[str(i)]
+        if not isinstance(row, dict):
+            return f"invalid landmark entry at index {i} in {model_id}"
+        lid = row.get("landmarkId")
+        if row.get("classIndex") != i or row.get("datasetClassName") != name:
+            return f"class order/name mismatch on {model_id}"
+        if not isinstance(lid, str) or not lid or lid in model_lids:
+            return f"missing or duplicate landmarkId on {model_id}"
+        if full_snapshot_map.get(lid) != cluster_id:
+            return (
+                f"stale landmark {lid} in {model_id} "
+                f"(snapshot cluster={full_snapshot_map.get(lid)}, model cluster={cluster_id})"
+            )
+        try:
+            guard.check(lid)
+        except (DeletionBlocked, ValueError) as exc:
+            return f"landmark {lid} in {model_id} blocked by deletion guard ({exc})"
+        model_lids.add(lid)
+
+    # Ensure no already-trained/ACTIVE or forceTrain landmark in this cluster
+    # would be silently omitted by carrying forward an older deployment model.
+    for lid in sorted(cluster_remaining_lids):
+        meta = landmark_id_to_metadata.get(lid)
+        if not meta:
+            continue
+        status = str(meta.get("status") or "").strip().upper()
+        if status in ("DELETING", "DELETED", "FAILED"):
+            continue
+        should_be_in_model = (
+            bool(meta.get("isTrained"))
+            or status == "ACTIVE"
+            or bool(meta.get("forceTrainEnabled"))
+        )
+        if should_be_in_model and lid not in model_lids:
+            return f"active/trained landmark {lid} missing from carried-forward {model_id}"
+
+    return None
 
 def load_cluster_metadata() -> Tuple[Dict[str, int], Dict[str, dict], dict]:
     landmarks_table = dynamodb.Table(LANDMARKS_TABLE)
-    mapping_items, snapshot_metadata = query_published_mapping_snapshot(MAPPING_VERSION)
+    all_mapping_items, snapshot_metadata = query_published_mapping_snapshot(MAPPING_VERSION)
+    full_snapshot_map = {str(item["landmarkId"]): int(item["clusterId"]) for item in all_mapping_items}
 
-    if ONLY_DIRTY:
-        dirty_cluster_ids = {int(item["clusterId"]) for item in mapping_items if bool(item.get("isDirtyForTraining"))}
-        mapping_items = [item for item in mapping_items if int(item["clusterId"]) in dirty_cluster_ids]
-
-    mapping_items, exclusions, deletion_skips = account_for_deleted_members(mapping_items)
+    remaining_mapping_items, exclusions, deletion_skips = account_for_deleted_members(all_mapping_items)
     snapshot_metadata = dict(
         snapshot_metadata,
         deletionExcludedLandmarks=exclusions,
@@ -240,6 +370,45 @@ def load_cluster_metadata() -> Tuple[Dict[str, int], Dict[str, dict], dict]:
             "forceTrainEnabled": bool(item.get("forceTrainEnabled", False)),
             "requiredFrames": int(item["requiredFrames"]) if item.get("requiredFrames") is not None else MIN_IMAGES_PER_CLASS,
         }
+
+    if ONLY_DIRTY:
+        dirty_cluster_ids = {
+            int(item["clusterId"])
+            for item in all_mapping_items
+            if bool(item.get("isDirtyForTraining"))
+        }
+
+        remaining_by_cluster: Dict[int, Set[str]] = defaultdict(set)
+        for item in remaining_mapping_items:
+            remaining_by_cluster[int(item["clusterId"])].add(str(item["landmarkId"]))
+
+        active_model_lookup = get_active_model_lookup()
+        forced_dirty: Dict[int, str] = {}
+
+        for cid, cluster_lids in sorted(remaining_by_cluster.items()):
+            if cid in dirty_cluster_ids:
+                continue
+            mismatch_reason = validate_carry_forward_cluster(
+                cluster_id=cid,
+                active_model_lookup=active_model_lookup,
+                full_snapshot_map=full_snapshot_map,
+                cluster_remaining_lids=cluster_lids,
+                landmark_id_to_metadata=landmark_id_to_metadata,
+            )
+            if mismatch_reason:
+                print(f"[Packager] Forcing cluster {cid} dirty (carry-forward incompatible: {mismatch_reason})")
+                dirty_cluster_ids.add(cid)
+                forced_dirty[cid] = mismatch_reason
+
+        if forced_dirty:
+            print(f"[Packager] Forced {len(forced_dirty)} stale clean cluster(s) dirty: {sorted(forced_dirty.keys())}")
+
+        mapping_items = [
+            item for item in remaining_mapping_items
+            if int(item["clusterId"]) in dirty_cluster_ids
+        ]
+    else:
+        mapping_items = remaining_mapping_items
 
     mapped_candidates_by_folder: Dict[str, List[dict]] = defaultdict(list)
     for item in mapping_items:

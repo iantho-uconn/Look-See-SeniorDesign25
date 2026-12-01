@@ -62,6 +62,16 @@ class VariableContainer private constructor() {
             }
             return shared.allLandmarks.firstOrNull { it.landmarkId.trim() == id }?.isVisibleOnMap == false
         }
+
+        fun getDisplayName(landmarkId: String): String? {
+            val context = appContext ?: return null
+            return looksee.angelll.com.models.SuppressionCache.shared(context).getDisplayName(landmarkId)
+        }
+
+        fun getCoordinates(landmarkId: String): Pair<Double, Double>? {
+            val context = appContext ?: return null
+            return looksee.angelll.com.models.SuppressionCache.shared(context).getCoordinates(landmarkId)
+        }
     }
 
     fun isLocallyModified(landmarkId: String): Boolean {
@@ -288,6 +298,36 @@ class VariableContainer private constructor() {
         }
 
         persistSuppressionSets()
+    }
+    
+    fun setDisplayName(landmarkId: String, displayName: String) {
+        val context = appContext ?: return
+        looksee.angelll.com.models.SuppressionCache.shared(context).setDisplayName(landmarkId, displayName)
+    }
+
+    fun setCoordinates(landmarkId: String, latitude: Double, longitude: Double) {
+        val id = landmarkId.trim()
+        if (id.isEmpty()) return
+        
+        val context = appContext
+        if (context != null) {
+            looksee.angelll.com.models.SuppressionCache.shared(context).setCoordinates(id, latitude, longitude)
+        }
+
+        if (allLandmarks.any { it.landmarkId == id }) {
+            isUpdatingNearbyLocally = true
+            try {
+                allLandmarks = allLandmarks.map { item ->
+                    if (item.landmarkId == id) {
+                        item.copy(latitude = latitude, longitude = longitude)
+                    } else {
+                        item
+                    }
+                }
+            } finally {
+                isUpdatingNearbyLocally = false
+            }
+        }
     }
 
     fun presentLandmark(

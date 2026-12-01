@@ -3,12 +3,10 @@ package looksee.angelll.com.uifiles
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -21,13 +19,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -37,12 +31,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplifyframework.kotlin.core.Amplify
-import com.amplifyframework.auth.AuthException
-import com.amplifyframework.auth.result.step.*
 import kotlinx.coroutines.launch
-import looksee.angelll.com.models.*
 import looksee.angelll.com.viewmodels.*
-import looksee.angelll.com.services.*
 
 @Composable
 fun LoginScreen(
@@ -54,12 +44,13 @@ fun LoginScreen(
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var isLoggingIn by remember { mutableStateOf(false) }
-    
+
     val focusManager = LocalFocusManager.current
-    
+    val coroutineScope = rememberCoroutineScope()
+
     LaunchedEffect(vm.errorMessage) {
         if (vm.errorMessage.contains("already signed in", ignoreCase = true)) {
-            vm.signOut() // Clear ghost session
+            vm.signOut()
         }
     }
 
@@ -72,7 +63,6 @@ fun LoginScreen(
             .pointerInput(Unit) { detectTapGestures(onTap = { focusManager.clearFocus() }) },
         contentAlignment = Alignment.Center
     ) {
-        // Glow effect
         Box(
             modifier = Modifier
                 .size(300.dp)
@@ -88,23 +78,22 @@ fun LoginScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            // Real LookSee Logo
             Image(
                 painter = painterResource(id = looksee.angelll.com.R.drawable.looksee_logo),
                 contentDescription = "LookSee Logo",
                 modifier = Modifier
                     .fillMaxWidth(0.85f)
-                    .aspectRatio(1f) // Ensures it scales beautifully on all screens without clipping
+                    .aspectRatio(1f)
             )
-            
+
             Text(
                 "Sign in to continue",
                 color = Color.White.copy(alpha = 0.4f),
                 fontSize = 14.sp
             )
-            
+
             Spacer(modifier = Modifier.height(32.dp))
-            
+
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Email", color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
@@ -125,7 +114,7 @@ fun LoginScreen(
                         singleLine = true
                     )
                 }
-                
+
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Password", color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
                     OutlinedTextField(
@@ -163,13 +152,12 @@ fun LoginScreen(
                     )
                 }
             }
-            
+
             Spacer(modifier = Modifier.height(14.dp))
 
             var showVerificationDialog by remember { mutableStateOf(false) }
             var verificationCode by remember { mutableStateOf("") }
             var verificationMessage by remember { mutableStateOf("") }
-            val coroutineScope = rememberCoroutineScope()
 
             if (vm.errorMessage.isNotEmpty()) {
                 Column(
@@ -218,11 +206,15 @@ fun LoginScreen(
                             onClick = {
                                 coroutineScope.launch {
                                     try {
-                                        val result = Amplify.Auth.confirmSignUp(email.trim(), verificationCode)
+                                        val normalized = email.trim().lowercase()
+                                        val result = Amplify.Auth.confirmSignUp(normalized, verificationCode)
                                         if (result.isSignUpComplete) {
                                             showVerificationDialog = false
                                             vm.errorMessage = ""
-                                            vm.signIn(email.trim(), password)
+                                            isLoggingIn = true
+                                            val ok = vm.signInSync(normalized, password)
+                                            isLoggingIn = false
+                                            if (ok) onNavigate("main")
                                         } else {
                                             verificationMessage = "Verification incomplete. Please check the code."
                                         }
@@ -241,7 +233,7 @@ fun LoginScreen(
                                 onClick = {
                                     coroutineScope.launch {
                                         try {
-                                            Amplify.Auth.resendSignUpCode(email)
+                                            Amplify.Auth.resendSignUpCode(email.trim().lowercase())
                                             verificationMessage = "A new code was sent! Check your email."
                                         } catch (e: Exception) {
                                             verificationMessage = e.localizedMessage ?: "Failed to resend code."
@@ -259,7 +251,7 @@ fun LoginScreen(
                     containerColor = Color(0xFF1C1C1E)
                 )
             }
-            
+
             Spacer(modifier = Modifier.height(14.dp))
 
             Button(
@@ -267,13 +259,16 @@ fun LoginScreen(
                     focusManager.clearFocus()
                     isLoggingIn = true
                     coroutineScope.launch {
-                        try { Amplify.Auth.signOut() } catch (_: Exception) {}
-                        
-                        val success = vm.signInSync(email.trim(), password)
-                        if (success) {
-                            authState.resolveTier()
-                            onNavigate("main")
-                        } else {
+                        try {
+                            if (vm.isSignedIn) {
+                                try { Amplify.Auth.signOut() } catch (_: Exception) {}
+                            }
+                            val normalizedEmail = email.trim().lowercase()
+                            val success = vm.signInSync(normalizedEmail, password)
+                            if (success) {
+                                onNavigate("main")
+                            }
+                        } finally {
                             isLoggingIn = false
                         }
                     }
@@ -306,7 +301,7 @@ fun LoginScreen(
             Button(
                 onClick = {
                     focusManager.clearFocus()
-                    onNavigate("main") // Continue as Guest logic
+                    onNavigate("main")
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(14.dp),
@@ -334,7 +329,7 @@ fun LoginScreen(
                     modifier = Modifier.clickable { onNavigate("signup") }
                 )
             }
-            
+
             Spacer(modifier = Modifier.height(52.dp))
         }
     }

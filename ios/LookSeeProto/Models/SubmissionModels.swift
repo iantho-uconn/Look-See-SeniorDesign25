@@ -3,7 +3,7 @@
 //  LookSeeProto
 //
 //  Created by Ian Thompson on 2/15/26.
-//  Updated to include upload metadata (location + descriptions + userEmail + landmark tracking).
+//  Updated to include upload metadata (location + descriptions + userEmail + landmark tracking + thumbnail).
 //
 
 import Foundation
@@ -32,6 +32,9 @@ struct InitSubmissionResponse: Codable {
     let submissionId: String
     let uploadUrl: S3PresignedPost // 🚀 CHANGED from String
     let s3Key: String
+    let thumbnailUploadUrl: S3PresignedPost?
+    let thumbnailS3Key: String?
+    let thumbnailUrl: String?
 }
 
 // Sent on /submissions/complete after POST upload succeeds.
@@ -50,6 +53,7 @@ struct CompleteSubmissionRequest: Codable {
     let latitude: Double?
     let longitude: Double?
     let horizontalAccuracy: Double?
+    let thumbnailS3Key: String?
     let nonce: String // 🚀 FIX: Injects a unique ID so retries never trigger a 403 Replay Attack
 }
 

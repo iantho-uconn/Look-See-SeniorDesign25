@@ -45,6 +45,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.draw.alpha
 import looksee.angelll.com.detection.Detector
 import looksee.angelll.com.models.*
 import looksee.angelll.com.ui.theme.AppleBlue
@@ -90,7 +91,12 @@ fun BusinessLandmarkDetailView(
     val processingTrackerState by BusinessProcessingTracker.state.collectAsState()
     val isProcessingNewData = BusinessProcessingTracker.isLandmarkProcessingNewData(landmark, processingTrackerState)
 
-    // Header & Website State
+    // Header, Name & Website State
+    var displayedName by remember { mutableStateOf(landmark.effectiveDisplayName) }
+    var showEditNameSheet by remember { mutableStateOf(false) }
+    var isSavingName by remember { mutableStateOf(false) }
+    var nameErrorMessage by remember { mutableStateOf(initialNullString) }
+
     var displayedShortDescription by remember { mutableStateOf(landmark.shortDescription?.trim() ?: "") }
     var showEditDescriptionSheet by remember { mutableStateOf(false) }
     var isSavingDescription by remember { mutableStateOf(false) }
@@ -100,15 +106,33 @@ fun BusinessLandmarkDetailView(
     var isSavingWebsiteUrl by remember { mutableStateOf(false) }
     var websiteUrlErrorMessage by remember { mutableStateOf(initialNullString) }
 
+    var displayedLatitude by remember { mutableStateOf(landmark.latitude) }
+    var displayedLongitude by remember { mutableStateOf(landmark.longitude) }
+    var isEditingLocation by remember { mutableStateOf(false) }
+    var isSavingLocation by remember { mutableStateOf(false) }
+    var locationErrorMessage by remember { mutableStateOf(initialNullString) }
+
     // Management State
     var displayedIsActive by remember {
         val id = initialLandmark.landmarkId.trim()
-        val initialActive = if (id.isNotEmpty() && VariableContainer.shared.isLocallyModified(id)) {
-            !VariableContainer.isLandmarkInactive(id)
-        } else {
-            initialLandmark.isActive ?: true
-        }
-        mutableStateOf(initialActive)
+        mutableStateOf(
+            if (id.isNotEmpty() && VariableContainer.shared.isLocallyModified(id)) {
+                !VariableContainer.isLandmarkInactive(id)
+            } else {
+                initialLandmark.isActive ?: true
+            }
+        )
+    }
+    
+    var displayedIsVisibleOnMap by remember {
+        val id = initialLandmark.landmarkId.trim()
+        mutableStateOf(
+            if (id.isNotEmpty() && VariableContainer.shared.isLocallyModified(id)) {
+                !VariableContainer.isLandmarkHiddenOnMap(id)
+            } else {
+                initialLandmark.isVisibleOnMap ?: true
+            }
+        )
     }
     var displayedPromotionEnabled by remember { mutableStateOf(landmark.promotionEnabled ?: false) }
     var displayedCleanFrameCount by remember { mutableStateOf(landmark.cleanFrameCount ?: 0) }
@@ -192,13 +216,14 @@ fun BusinessLandmarkDetailView(
         managementErrorMessage = null
         val targetActive = displayedIsActive
         val targetPromo = displayedPromotionEnabled
+        val targetVisibleOnMap = displayedIsActive && displayedIsVisibleOnMap
 
         // Immediately sync map & AR scanner state before the network PATCH finishes
         VariableContainer.initialize(appCtx)
         VariableContainer.shared.setLandmarkState(
             landmarkId = targetId,
             isActive = targetActive,
-            isVisibleOnMap = targetActive
+            isVisibleOnMap = targetVisibleOnMap
         )
         Detector.shared(appCtx).pruneInactiveDetections()
 
@@ -211,15 +236,16 @@ fun BusinessLandmarkDetailView(
                     val updated = landmarkService.updateLandmarkSettings(
                         landmarkId = targetId,
                         isActive = targetActive,
-                        isVisibleOnMap = targetActive,
+                        isVisibleOnMap = targetVisibleOnMap,
                         promotionEnabled = targetPromo
                     )
                     val confirmedActive = updated.isActive ?: targetActive
-                    val confirmedVisible = updated.isVisibleOnMap ?: confirmedActive
+                    val confirmedVisible = updated.isVisibleOnMap ?: targetVisibleOnMap
 
                     withContext(Dispatchers.Main) {
                         landmark = updated
                         displayedIsActive = confirmedActive
+                        displayedIsVisibleOnMap = confirmedVisible
                         displayedPromotionEnabled = updated.promotionEnabled ?: targetPromo
                         updated.cleanFrameCount?.let { displayedCleanFrameCount = it }
 
@@ -238,6 +264,7 @@ fun BusinessLandmarkDetailView(
                     val fallbackVisible = landmark.isVisibleOnMap ?: fallbackActive
                     withContext(Dispatchers.Main) {
                         displayedIsActive = fallbackActive
+                        displayedIsVisibleOnMap = fallbackVisible
                         displayedPromotionEnabled = landmark.promotionEnabled ?: false
                         VariableContainer.shared.setLandmarkState(
                             landmarkId = targetId,
@@ -258,16 +285,16 @@ fun BusinessLandmarkDetailView(
         VariableContainer.shared.presentNearbyLandmark(
             landmark = NearbyLandmark(
                 landmarkId = landmark.landmarkId,
-                label = landmark.label,
+                label = displayedName,
                 shortDescription = displayedShortDescription,
-                latitude = landmark.latitude ?: 0.0,
-                longitude = landmark.longitude ?: 0.0,
+                latitude = displayedLatitude ?: 0.0,
+                longitude = displayedLongitude ?: 0.0,
                 promotionEnabled = displayedPromotionEnabled,
                 promotion = landmark.promotion,
                 createdBy = landmark.ownerUserId,
                 websiteUrl = displayedWebsiteUrl.ifEmpty { null },
                 isActive = displayedIsActive,
-                isVisibleOnMap = displayedIsActive
+                isVisibleOnMap = displayedIsVisibleOnMap
             ),
             allowInactivePreview = true
         )
@@ -617,7 +644,7 @@ fun BusinessLandmarkDetailView(
             item {
                 LookSeeCard(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(
-                        text = landmark.label.ifEmpty { "Untitled Landmark" },
+                        text = displayedName,
                         fontSize = 26.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
@@ -634,15 +661,28 @@ fun BusinessLandmarkDetailView(
 
                     Spacer(Modifier.height(16.dp))
 
-                    Button(
-                        onClick = { showEditDescriptionSheet = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = primaryColor.copy(alpha = 0.1f), contentColor = primaryColor),
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-                    ) {
-                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Edit Description", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { showEditNameSheet = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = primaryColor.copy(alpha = 0.1f), contentColor = primaryColor),
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Edit Name", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                        
+                        Button(
+                            onClick = { showEditDescriptionSheet = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = primaryColor.copy(alpha = 0.1f), contentColor = primaryColor),
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Edit Description", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
                     }
 
                     HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Color.Gray.copy(alpha = 0.2f))
@@ -743,6 +783,35 @@ fun BusinessLandmarkDetailView(
                                 checked = displayedIsActive,
                                 onCheckedChange = { newVal ->
                                     displayedIsActive = newVal
+                                    displayedIsVisibleOnMap = newVal
+                                    scheduleManagementUpdate()
+                                }
+                            )
+                        }
+
+                        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Color.Gray.copy(alpha = 0.2f))
+
+                        val isEffectiveVisible = displayedIsActive && displayedIsVisibleOnMap
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().alpha(if (displayedIsActive) 1f else 0.5f)) {
+                            Icon(
+                                imageVector = if (isEffectiveVisible) Icons.Default.Map else Icons.Default.VisibilityOff,
+                                contentDescription = null,
+                                tint = if (isEffectiveVisible) primaryColor else Color.Gray,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(Modifier.width(16.dp))
+                            Text(
+                                text = if (isEffectiveVisible) "Visible on Map" else "Hidden on Map",
+                                color = if (isEffectiveVisible) primaryColor else Color.Gray,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = isEffectiveVisible,
+                                enabled = displayedIsActive,
+                                onCheckedChange = { newVal ->
+                                    displayedIsVisibleOnMap = newVal
                                     scheduleManagementUpdate()
                                 }
                             )
@@ -1100,6 +1169,26 @@ fun BusinessLandmarkDetailView(
                 }
             }
 
+            // MARK: - Location
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("LOCATION", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.Gray, modifier = Modifier.padding(horizontal = 20.dp))
+                    val lat = displayedLatitude
+                    val lon = displayedLongitude
+                    if (lat != null && lon != null) {
+                        LandmarkLocationPreviewCard(
+                            latitude = lat,
+                            longitude = lon,
+                            title = "Landmark Pin",
+                            subtitle = "Tap to adjust the exact storefront.",
+                            onClick = { isEditingLocation = true }
+                        )
+                    } else {
+                        Text("Location not available for this landmark.", fontSize = 14.sp, color = Color.Gray, modifier = Modifier.padding(horizontal = 20.dp))
+                    }
+                }
+            }
+
             // MARK: - Danger Zone
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1163,6 +1252,101 @@ fun BusinessLandmarkDetailView(
     }
 
     // MARK: - Sheets & Dialogs
+
+    if (showEditNameSheet) {
+        var draft by remember { mutableStateOf(displayedName) }
+        val maxNameLength = 50
+        val isTooLong = draft.trim().length > maxNameLength
+
+        ModalBottomSheet(
+            onDismissRequest = {
+                if (!isSavingName) {
+                    hideKeyboard()
+                    showEditNameSheet = false
+                }
+            },
+            containerColor = secondaryGrouped
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() }
+                    ) { hideKeyboard() }
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("LANDMARK NAME", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
+                    Text("${draft.trim().length}/$maxNameLength", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (isTooLong) Color.Red else Color.Gray)
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    enabled = !isSavingName,
+                    placeholder = { Text("Enter landmark name", color = Color.Gray) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = Color.Black,
+                        focusedContainerColor = Color.Black,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Spacer(Modifier.height(8.dp))
+                Text("This updates how the landmark's name appears across LookSee without affecting its AI training data.", fontSize = 13.sp, color = Color.Gray)
+
+                Spacer(Modifier.height(24.dp))
+                Button(
+                    onClick = {
+                        val cleaned = draft.replace("\\s+".toRegex(), " ").trim()
+                        if (cleaned.length > maxNameLength) return@Button
+                        hideKeyboard()
+                        isSavingName = true
+                        nameErrorMessage = null
+                        coroutineScope.launch {
+                            try {
+                                val updated = landmarkService.updateDisplayName(landmark.landmarkId, cleaned)
+                                VariableContainer.shared.setDisplayName(landmark.landmarkId, updated.effectiveDisplayName)
+                                displayedName = updated.effectiveDisplayName
+                                landmark = updated
+                                onLandmarkUpdated(updated)
+                                isSavingName = false
+                                showEditNameSheet = false
+                            } catch (e: Exception) {
+                                nameErrorMessage = sanitizedErrorMessage(e)
+                                isSavingName = false
+                            }
+                        }
+                    },
+                    enabled = !isSavingName && !isTooLong && draft.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
+                ) {
+                    if (isSavingName) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
+                    else Text("Save Name", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+                nameErrorMessage?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFFF9F0A), modifier = Modifier.size(16.dp))
+                        Text(it, color = Color.Gray, fontSize = 12.sp)
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
 
     if (showEditDescriptionSheet) {
         var draft by remember { mutableStateOf(displayedShortDescription) }
@@ -1458,6 +1642,57 @@ fun BusinessLandmarkDetailView(
     }
 
     val currentEditorContext = promotionEditorContext
+    
+    if (isEditingLocation) {
+        val lat = displayedLatitude
+        val lon = displayedLongitude
+        LandmarkLocationPickerSheet(
+            initialLatitude = lat,
+            initialLongitude = lon,
+            userLatitude = null,
+            userLongitude = null,
+            mode = if (landmark.isAlreadyTrained) LandmarkLocationPickerMode.EDIT_EXISTING_TRAINED else LandmarkLocationPickerMode.EDIT_EXISTING_UNTRAINED,
+            navigationTitle = "Edit Location",
+            confirmButtonTitle = "Save New Location",
+            isSaving = isSavingLocation,
+            saveErrorMessage = locationErrorMessage,
+            onConfirm = { newLat, newLon, overrideVisibleOnMap ->
+                isSavingLocation = true
+                locationErrorMessage = null
+                coroutineScope.launch {
+                    try {
+                        val updated = landmarkService.updateLocation(
+                            landmarkId = landmark.landmarkId,
+                            latitude = newLat,
+                            longitude = newLon,
+                            isVisibleOnMap = overrideVisibleOnMap
+                        )
+                        displayedLatitude = updated.latitude
+                        displayedLongitude = updated.longitude
+                        if (overrideVisibleOnMap != null) {
+                            displayedIsVisibleOnMap = updated.isVisibleOnMap ?: true
+                        }
+                        
+                        VariableContainer.shared.setCoordinates(
+                            landmarkId = landmark.landmarkId,
+                            latitude = displayedLatitude ?: landmark.latitude ?: 0.0,
+                            longitude = displayedLongitude ?: landmark.longitude ?: 0.0
+                        )
+
+                        landmark = updated
+                        onLandmarkUpdated(updated)
+                        isSavingLocation = false
+                        isEditingLocation = false
+                    } catch (e: Exception) {
+                        locationErrorMessage = sanitizedErrorMessage(e)
+                        isSavingLocation = false
+                    }
+                }
+            },
+            onDismiss = { if (!isSavingLocation) isEditingLocation = false }
+        )
+    }
+
     if (showPromotionEditor && currentEditorContext != null) {
         Dialog(
             onDismissRequest = { showPromotionEditor = false },

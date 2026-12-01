@@ -260,7 +260,7 @@ private fun HistoryRowItem(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = item.landmarkLabel.take(1).uppercase(),
+                                text = item.effectiveDisplayName.take(1).uppercase(),
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = LookSeeBlue
@@ -273,7 +273,7 @@ private fun HistoryRowItem(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = item.landmarkLabel.ifBlank { "Landmark" },
+                            text = item.effectiveDisplayName.ifBlank { "Landmark" },
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
@@ -367,7 +367,7 @@ fun HistoryDetailSheet(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = item.landmarkLabel.take(1).uppercase(),
+                            text = item.effectiveDisplayName.take(1).uppercase(),
                             fontSize = 24.sp,
                             fontWeight = FontWeight.Bold,
                             color = LookSeeBlue
@@ -380,7 +380,7 @@ fun HistoryDetailSheet(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = item.landmarkLabel.ifBlank { "Landmark" },
+                        text = item.effectiveDisplayName.ifBlank { "Landmark" },
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White

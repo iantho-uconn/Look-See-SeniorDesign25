@@ -12,6 +12,7 @@ struct LiveLandmarkInfoResponse: Decodable {
     let displayName: String?
     let shortDescription: String
     let websiteUrl: String?
+    let thumbnailUrl: String?
     let latitude: Double?
     let longitude: Double?
     let isActive: Bool
@@ -140,6 +141,7 @@ final class LiveLandmarkInfoService {
           landmarkId: \(decoded.landmarkId)
           displayName: \(decoded.effectiveDisplayName)
           websiteUrl: \(decoded.websiteUrl ?? "")
+          thumbnailUrl: \(decoded.thumbnailUrl ?? "")
           activePromotion: \(decoded.activePromotion?.name ?? "none")
           promoImageUrl: \(decoded.activePromotion?.imageUrl ?? "")
           merchantName: \(decoded.merchantName ?? "none")
