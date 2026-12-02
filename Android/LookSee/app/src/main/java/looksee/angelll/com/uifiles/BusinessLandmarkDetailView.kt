@@ -1,5 +1,7 @@
 package looksee.angelll.com.uifiles
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
@@ -7,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -24,8 +27,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -37,6 +43,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import java.io.File
+import java.util.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,19 +57,16 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.ui.draw.alpha
 import looksee.angelll.com.detection.Detector
 import looksee.angelll.com.models.*
 import looksee.angelll.com.ui.theme.AppleBlue
 import looksee.angelll.com.viewmodels.AuthViewModel
-import java.io.File
-import java.util.*
 
 // Process-scoped coroutine scope so navigating back never cancels an in-flight Active/Inactive PATCH
 private val landmarkManagementScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 private val pendingManagementJobs = mutableMapOf<String, Job>()
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BusinessLandmarkDetailView(
     vm: AuthViewModel,
@@ -91,11 +100,19 @@ fun BusinessLandmarkDetailView(
     val processingTrackerState by BusinessProcessingTracker.state.collectAsState()
     val isProcessingNewData = BusinessProcessingTracker.isLandmarkProcessingNewData(landmark, processingTrackerState)
 
-    // Header, Name & Website State
+    // Header, Thumbnail, Name & Website State
     var displayedName by remember { mutableStateOf(landmark.effectiveDisplayName) }
     var showEditNameSheet by remember { mutableStateOf(false) }
     var isSavingName by remember { mutableStateOf(false) }
     var nameErrorMessage by remember { mutableStateOf(initialNullString) }
+
+    var displayedThumbnailUrl by remember { mutableStateOf(landmark.resolvedThumbnailUrl) }
+    var showEditThumbnailSheet by remember { mutableStateOf(false) }
+    var isUploadingThumbnail by remember { mutableStateOf(false) }
+    var thumbnailErrorMessage by remember { mutableStateOf(initialNullString) }
+    var pendingCameraThumbnailFile by remember { mutableStateOf<File?>(null) }
+    val initialNullUri: Uri? = null
+    var pendingCameraThumbnailUri by remember { mutableStateOf(initialNullUri) }
 
     var displayedShortDescription by remember { mutableStateOf(landmark.shortDescription?.trim() ?: "") }
     var showEditDescriptionSheet by remember { mutableStateOf(false) }
@@ -123,7 +140,7 @@ fun BusinessLandmarkDetailView(
             }
         )
     }
-    
+
     var displayedIsVisibleOnMap by remember {
         val id = initialLandmark.landmarkId.trim()
         mutableStateOf(
@@ -141,7 +158,6 @@ fun BusinessLandmarkDetailView(
 
     // Media State
     var pendingPositiveVideoUris by remember { mutableStateOf(emptyList<Uri>()) }
-    val initialNullUri: Uri? = null
     var pendingNegativeVideoUri by remember { mutableStateOf(initialNullUri) }
     var selectedPositiveMediaUris by remember { mutableStateOf(emptyList<Uri>()) }
     var selectedNegativeMediaUris by remember { mutableStateOf(emptyList<Uri>()) }
@@ -208,6 +224,92 @@ fun BusinessLandmarkDetailView(
     fun publishPromotionTitles(items: List<BusinessPromotion>) {
         val titles = items.mapNotNull { promo -> promo.name.trim().takeIf { it.isNotEmpty() } }
         onPromotionTitlesChanged(landmark.landmarkId, titles)
+    }
+
+    fun uploadAndSaveThumbnail(sourceUri: Uri, tempFileToDelete: File? = null) {
+        if (isUploadingThumbnail) return
+        val resolvedUserId = vm.userId.trim().ifEmpty { landmark.ownerUserId?.trim().orEmpty() }
+        if (resolvedUserId.isEmpty()) {
+            thumbnailErrorMessage = "Account ID unavailable. Please sign in again and retry."
+            tempFileToDelete?.let { runCatching { it.delete() } }
+            return
+        }
+
+        coroutineScope.launch {
+            isUploadingThumbnail = true
+            thumbnailErrorMessage = null
+            try {
+                val jpegBytes = LandmarkThumbnailProcessor.prepareJpegThumbnail(context, sourceUri)
+                    ?: throw Exception("Could not process the selected image.")
+                val uploadedUrl = landmarkService.uploadLandmarkThumbnail(
+                    userId = resolvedUserId,
+                    jpegData = jpegBytes
+                )
+                val updated = landmarkService.updateThumbnailUrl(
+                    landmarkId = landmark.landmarkId,
+                    thumbnailUrl = uploadedUrl
+                )
+                val finalUrl = updated.resolvedThumbnailUrl ?: uploadedUrl
+                landmark = updated
+                displayedThumbnailUrl = finalUrl
+                vm.updateScanHistoryThumbnail(landmark.landmarkId, finalUrl)
+                onLandmarkUpdated(updated)
+            } catch (e: Exception) {
+                thumbnailErrorMessage = sanitizedErrorMessage(e) ?: "Failed to update thumbnail."
+            } finally {
+                tempFileToDelete?.let { runCatching { it.delete() } }
+                isUploadingThumbnail = false
+            }
+        }
+    }
+
+    val takeThumbnailPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraThumbnailUri
+        val file = pendingCameraThumbnailFile
+        pendingCameraThumbnailUri = null
+        pendingCameraThumbnailFile = null
+        if (success && uri != null) {
+            uploadAndSaveThumbnail(sourceUri = uri, tempFileToDelete = file)
+        } else {
+            file?.let { runCatching { it.delete() } }
+        }
+    }
+
+    fun launchCameraForThumbnail() {
+        try {
+            val dir = File(context.cacheDir, "thumbnails").apply { mkdirs() }
+            val tempFile = File(dir, "thumb_${UUID.randomUUID()}.jpg")
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                tempFile
+            )
+            pendingCameraThumbnailFile = tempFile
+            pendingCameraThumbnailUri = uri
+            takeThumbnailPhotoLauncher.launch(uri)
+        } catch (e: Exception) {
+            thumbnailErrorMessage = sanitizedErrorMessage(e) ?: "Could not open camera."
+        }
+    }
+
+    val thumbnailCameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCameraForThumbnail()
+        } else {
+            thumbnailErrorMessage = "Camera permission is required to take a thumbnail photo."
+        }
+    }
+
+    val pickThumbnailPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            uploadAndSaveThumbnail(sourceUri = uri)
+        }
     }
 
     fun scheduleManagementUpdate() {
@@ -548,7 +650,7 @@ fun BusinessLandmarkDetailView(
                 actions = {
                     IconButton(
                         onClick = { previewLandmarkPopup() },
-                        enabled = !isSavingDescription && !isSavingWebsiteUrl && !isSavingManagement && savingPromotionIds.isEmpty()
+                        enabled = !isSavingDescription && !isSavingWebsiteUrl && !isSavingManagement && !isUploadingThumbnail && savingPromotionIds.isEmpty()
                     ) {
                         Icon(
                             Icons.Default.Visibility,
@@ -640,28 +742,130 @@ fun BusinessLandmarkDetailView(
                 }
             }
 
-            // MARK: - Header (Label, Description, Website)
+            // MARK: - Header (Thumbnail, Label, Description, Website)
             item {
                 LookSeeCard(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    Text(
-                        text = displayedName,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                                .clickable(enabled = !isUploadingThumbnail) {
+                                    thumbnailErrorMessage = null
+                                    showEditThumbnailSheet = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!displayedThumbnailUrl.isNullOrEmpty()) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(displayedThumbnailUrl)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = "Landmark thumbnail",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Image,
+                                    contentDescription = "No thumbnail",
+                                    tint = Color.Gray,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
 
-                    Spacer(Modifier.height(12.dp))
+                            if (isUploadingThumbnail) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.6f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(4.dp)
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.72f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PhotoCamera,
+                                        contentDescription = "Edit Thumbnail",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
 
-                    Text(
-                        text = displayedShortDescription.ifEmpty { "No description available." },
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color.Gray
-                    )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = displayedName,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = displayedShortDescription.ifEmpty { "No description available." },
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.Gray
+                            )
+                        }
+                    }
+
+                    thumbnailErrorMessage?.let { msg ->
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFFF9F0A), modifier = Modifier.size(16.dp))
+                            Text(msg, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
+                        }
+                    }
 
                     Spacer(Modifier.height(16.dp))
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                thumbnailErrorMessage = null
+                                showEditThumbnailSheet = true
+                            },
+                            enabled = !isUploadingThumbnail,
+                            colors = ButtonDefaults.buttonColors(containerColor = primaryColor.copy(alpha = 0.1f), contentColor = primaryColor),
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (isUploadingThumbnail) "Uploading..." else "Edit Thumbnail",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
+
                         Button(
                             onClick = { showEditNameSheet = true },
                             colors = ButtonDefaults.buttonColors(containerColor = primaryColor.copy(alpha = 0.1f), contentColor = primaryColor),
@@ -672,7 +876,7 @@ fun BusinessLandmarkDetailView(
                             Spacer(Modifier.width(8.dp))
                             Text("Edit Name", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         }
-                        
+
                         Button(
                             onClick = { showEditDescriptionSheet = true },
                             colors = ButtonDefaults.buttonColors(containerColor = primaryColor.copy(alpha = 0.1f), contentColor = primaryColor),
@@ -956,20 +1160,51 @@ fun BusinessLandmarkDetailView(
                 }
             }
 
-            // MARK: - Location
+            // MARK: - Location (Single Consolidated Map + Coordinates Section)
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("LOCATION", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.Gray, modifier = Modifier.padding(horizontal = 20.dp))
-                    LookSeeCard(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        DetailDataRow(
-                            label = "Latitude",
-                            value = landmark.latitude?.let { String.format(Locale.US, "%.6f", it) } ?: "Not available"
+                    val lat = displayedLatitude
+                    val lon = displayedLongitude
+                    if (lat != null && lon != null) {
+                        LandmarkLocationPreviewCard(
+                            latitude = lat,
+                            longitude = lon,
+                            title = "",
+                            subtitle = "Tap to adjust the exact storefront.",
+                            onClick = {
+                                locationErrorMessage = null
+                                isEditingLocation = true
+                            }
                         )
-                        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Color.Gray.copy(alpha = 0.2f))
-                        DetailDataRow(
-                            label = "Longitude",
-                            value = landmark.longitude?.let { String.format(Locale.US, "%.6f", it) } ?: "Not available"
-                        )
+                        LookSeeCard(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            DetailDataRow(
+                                label = "Latitude",
+                                value = String.format(Locale.US, "%.6f", lat)
+                            )
+                            HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Color.Gray.copy(alpha = 0.2f))
+                            DetailDataRow(
+                                label = "Longitude",
+                                value = String.format(Locale.US, "%.6f", lon)
+                            )
+                        }
+                    } else {
+                        LookSeeCard(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            Text("Location not available for this landmark.", fontSize = 14.sp, color = Color.Gray)
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                onClick = {
+                                    locationErrorMessage = null
+                                    isEditingLocation = true
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = primaryColor.copy(alpha = 0.1f), contentColor = primaryColor),
+                                shape = CircleShape
+                            ) {
+                                Icon(Icons.Default.Place, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Set Location", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            }
+                        }
                     }
                 }
             }
@@ -1169,26 +1404,6 @@ fun BusinessLandmarkDetailView(
                 }
             }
 
-            // MARK: - Location
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("LOCATION", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.Gray, modifier = Modifier.padding(horizontal = 20.dp))
-                    val lat = displayedLatitude
-                    val lon = displayedLongitude
-                    if (lat != null && lon != null) {
-                        LandmarkLocationPreviewCard(
-                            latitude = lat,
-                            longitude = lon,
-                            title = "Landmark Pin",
-                            subtitle = "Tap to adjust the exact storefront.",
-                            onClick = { isEditingLocation = true }
-                        )
-                    } else {
-                        Text("Location not available for this landmark.", fontSize = 14.sp, color = Color.Gray, modifier = Modifier.padding(horizontal = 20.dp))
-                    }
-                }
-            }
-
             // MARK: - Danger Zone
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1252,6 +1467,83 @@ fun BusinessLandmarkDetailView(
     }
 
     // MARK: - Sheets & Dialogs
+
+    if (showEditThumbnailSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showEditThumbnailSheet = false },
+            containerColor = secondaryGrouped
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "EDIT THUMBNAIL",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.Gray
+                )
+                Text(
+                    "Choose a clear photo of your landmark. This image appears in My Landmarks and Scan History.",
+                    fontSize = 13.sp,
+                    color = Color.Gray
+                )
+                Spacer(Modifier.height(4.dp))
+
+                Button(
+                    onClick = {
+                        showEditThumbnailSheet = false
+                        val hasCameraPermission = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasCameraPermission) {
+                            launchCameraForThumbnail()
+                        } else {
+                            thumbnailCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
+                ) {
+                    Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Take Photo", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
+                }
+
+                Button(
+                    onClick = {
+                        showEditThumbnailSheet = false
+                        pickThumbnailPhotoLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White.copy(alpha = 0.1f),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Choose from Photo Library", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+
+                TextButton(
+                    onClick = { showEditThumbnailSheet = false },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cancel", color = Color.Gray, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
 
     if (showEditNameSheet) {
         var draft by remember { mutableStateOf(displayedName) }
@@ -1592,7 +1884,7 @@ fun BusinessLandmarkDetailView(
                 Text("CONFIRM LANDMARK DELETION", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
                 Spacer(Modifier.height(16.dp))
                 LookSeeCard {
-                    Text(landmark.label.ifEmpty { "Untitled Landmark" }, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White)
+                    Text(displayedName, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White)
                     Text(landmark.landmarkId, fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = Color.Gray)
                     HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Color.Gray.copy(alpha = 0.2f))
                     OutlinedTextField(
@@ -1642,7 +1934,7 @@ fun BusinessLandmarkDetailView(
     }
 
     val currentEditorContext = promotionEditorContext
-    
+
     if (isEditingLocation) {
         val lat = displayedLatitude
         val lon = displayedLongitude
@@ -1667,16 +1959,26 @@ fun BusinessLandmarkDetailView(
                             longitude = newLon,
                             isVisibleOnMap = overrideVisibleOnMap
                         )
-                        displayedLatitude = updated.latitude
-                        displayedLongitude = updated.longitude
-                        if (overrideVisibleOnMap != null) {
-                            displayedIsVisibleOnMap = updated.isVisibleOnMap ?: true
-                        }
-                        
+                        val confirmedLat = updated.latitude ?: newLat
+                        val confirmedLon = updated.longitude ?: newLon
+                        val confirmedActive = updated.isActive ?: displayedIsActive
+                        val confirmedVisible = updated.isVisibleOnMap ?: overrideVisibleOnMap ?: displayedIsVisibleOnMap
+
+                        displayedLatitude = confirmedLat
+                        displayedLongitude = confirmedLon
+                        displayedIsActive = confirmedActive
+                        displayedIsVisibleOnMap = confirmedVisible
+
+                        VariableContainer.initialize(context.applicationContext)
                         VariableContainer.shared.setCoordinates(
                             landmarkId = landmark.landmarkId,
-                            latitude = displayedLatitude ?: landmark.latitude ?: 0.0,
-                            longitude = displayedLongitude ?: landmark.longitude ?: 0.0
+                            latitude = confirmedLat,
+                            longitude = confirmedLon
+                        )
+                        VariableContainer.shared.setLandmarkState(
+                            landmarkId = landmark.landmarkId,
+                            isActive = confirmedActive,
+                            isVisibleOnMap = confirmedActive && confirmedVisible
                         )
 
                         landmark = updated

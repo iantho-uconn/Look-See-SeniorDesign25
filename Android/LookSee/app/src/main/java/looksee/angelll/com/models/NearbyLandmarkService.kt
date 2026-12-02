@@ -65,7 +65,6 @@ class NearbyLandmarkService internal constructor(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            _items.value = emptyList()
             _errorMessage.value = error.message ?: "Unable to load nearby landmarks."
         } finally {
             _isLoading.value = false

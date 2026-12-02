@@ -129,19 +129,23 @@ fun SettingsScreen(
         else "Verified Subscriber"
     }
 
-    // Sync user session / details / tier on appear (matches iOS .task)
+    // Sync user session / details / tier on appear without downgrading on transient network failure
     LaunchedEffect(isFullyLoggedIn) {
         if (!presenter.justPurchased) {
             if (!isFullyLoggedIn) {
                 try {
                     val signedIn = vm.checkSessionSync()
-                    authState?.resolveTierSync(hasActiveSubscription = signedIn && vm.hasActiveSubscription)
+                    if (signedIn) {
+                        authState?.resolveTierSync(hasActiveSubscription = vm.hasActiveSubscription)
+                    }
                 } catch (_: Exception) {}
             } else {
                 try {
                     vm.fetchUserDetails()
-                    vm.fetchUserUsageStats(force = true)
-                    authState?.resolveTierSync(hasActiveSubscription = vm.hasActiveSubscription)
+                    val synced = vm.fetchUserUsageStats(force = true)
+                    if (synced || vm.hasActiveSubscription) {
+                        authState?.resolveTierSync(hasActiveSubscription = vm.hasActiveSubscription)
+                    }
                 } catch (_: Exception) {}
             }
         }
@@ -617,6 +621,10 @@ fun SettingsScreen(
                 if (update.subscriptionActivated) vm.hasActiveSubscription = true
                 if (update.planCents != null) vm.activePlanCents = update.planCents
                 if (update.planYears != null) vm.activePlanYears = update.planYears
+                vm.persistCurrentStatsCache()
+                coroutineScope.launch {
+                    authState?.resolveTierSync(hasActiveSubscription = vm.hasActiveSubscription)
+                }
             },
             startingTab = if (presenter.subscriptionStartingTab == 1) SubscriptionTab.TOKENS else SubscriptionTab.PLAN
         )

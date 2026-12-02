@@ -133,8 +133,6 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
 
     when (appState) {
         AppState.LoadingModel -> {
-            // Launch in RootView's coroutineScope so auth/tier resolution finishes
-            // cleanly in the background even if the user taps "Continue without model" early.
             LaunchedEffect(Unit) {
                 coroutineScope.launch {
                     val signedIn = vm.checkSessionSync()
@@ -220,6 +218,7 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
                 BusinessLandmarkDetailView(
                     vm = vm,
                     initialLandmark = landmark,
+                    onLandmarkUpdated = { updated -> selectedLandmark = updated },
                     onNavigate = { route, _ ->
                         if (route == "BusinessMediaHistoryView") {
                             appState = AppState.BusinessMediaHistory

@@ -12,6 +12,8 @@ class SuppressionCache private constructor(context: Context) {
     private var inactiveIds = mutableSetOf<String>()
     private var hiddenMapIds = mutableSetOf<String>()
     private var locallyModifiedIds = mutableSetOf<String>()
+    private val displayNames = mutableMapOf<String, String>()
+    private val coordinates = mutableMapOf<String, Pair<Double, Double>>()
 
     private val scope = CoroutineScope(Dispatchers.IO)
 
@@ -46,10 +48,10 @@ class SuppressionCache private constructor(context: Context) {
     fun update(inactive: Set<String>, hidden: Set<String>, modified: Set<String>) {
         inactiveIds.clear()
         inactiveIds.addAll(inactive)
-        
+
         hiddenMapIds.clear()
         hiddenMapIds.addAll(hidden)
-        
+
         locallyModifiedIds.clear()
         locallyModifiedIds.addAll(modified)
 
@@ -80,13 +82,20 @@ class SuppressionCache private constructor(context: Context) {
     fun getDisplayName(id: String): String? {
         val trimmed = id.trim()
         if (trimmed.isEmpty()) return null
-        return prefs.getString("${DISPLAY_NAME_PREFIX}${trimmed}", null)
+        displayNames[trimmed]?.let { return it }
+        val saved = prefs.getString("${DISPLAY_NAME_PREFIX}${trimmed}", null)?.trim()?.takeIf { it.isNotEmpty() }
+        if (saved != null) {
+            displayNames[trimmed] = saved
+        }
+        return saved
     }
 
+    @Synchronized
     fun setDisplayName(id: String, displayName: String) {
         val trimmed = id.trim()
         val nameTrimmed = displayName.trim()
         if (trimmed.isEmpty() || nameTrimmed.isEmpty()) return
+        displayNames[trimmed] = nameTrimmed
         scope.launch {
             prefs.edit().putString("${DISPLAY_NAME_PREFIX}${trimmed}", nameTrimmed).apply()
         }
@@ -96,19 +105,40 @@ class SuppressionCache private constructor(context: Context) {
     fun getCoordinates(id: String): Pair<Double, Double>? {
         val trimmed = id.trim()
         if (trimmed.isEmpty()) return null
+        coordinates[trimmed]?.let { return it }
+
+        val latBitsKey = "${LAT_BITS_PREFIX}${trimmed}"
+        val lonBitsKey = "${LON_BITS_PREFIX}${trimmed}"
+        if (prefs.contains(latBitsKey) && prefs.contains(lonBitsKey)) {
+            val lat = Double.fromBits(prefs.getLong(latBitsKey, 0L))
+            val lon = Double.fromBits(prefs.getLong(lonBitsKey, 0L))
+            if (lat.isFinite() && lon.isFinite()) {
+                val pair = Pair(lat, lon)
+                coordinates[trimmed] = pair
+                return pair
+            }
+        }
+
+        // Legacy Float fallback
         val lat = prefs.getFloat("${LAT_PREFIX}${trimmed}", Float.NaN)
         val lon = prefs.getFloat("${LON_PREFIX}${trimmed}", Float.NaN)
         if (lat.isNaN() || lon.isNaN()) return null
-        return Pair(lat.toDouble(), lon.toDouble())
+        val pair = Pair(lat.toDouble(), lon.toDouble())
+        coordinates[trimmed] = pair
+        return pair
     }
 
+    @Synchronized
     fun setCoordinates(id: String, latitude: Double, longitude: Double) {
         val trimmed = id.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || !latitude.isFinite() || !longitude.isFinite()) return
+        coordinates[trimmed] = Pair(latitude, longitude)
         scope.launch {
             prefs.edit()
-                .putFloat("${LAT_PREFIX}${trimmed}", latitude.toFloat())
-                .putFloat("${LON_PREFIX}${trimmed}", longitude.toFloat())
+                .putLong("${LAT_BITS_PREFIX}${trimmed}", latitude.toRawBits())
+                .putLong("${LON_BITS_PREFIX}${trimmed}", longitude.toRawBits())
+                .remove("${LAT_PREFIX}${trimmed}")
+                .remove("${LON_PREFIX}${trimmed}")
                 .apply()
         }
     }
@@ -120,6 +150,8 @@ class SuppressionCache private constructor(context: Context) {
         private const val DISPLAY_NAME_PREFIX = "looksee_display_name_"
         private const val LAT_PREFIX = "looksee_lat_"
         private const val LON_PREFIX = "looksee_lon_"
+        private const val LAT_BITS_PREFIX = "looksee_lat_bits_"
+        private const val LON_BITS_PREFIX = "looksee_lon_bits_"
 
         @Volatile
         private var INSTANCE: SuppressionCache? = null

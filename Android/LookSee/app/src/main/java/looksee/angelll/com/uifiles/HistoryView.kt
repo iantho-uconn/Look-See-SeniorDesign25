@@ -1,12 +1,9 @@
 package looksee.angelll.com.uifiles
-import looksee.angelll.com.viewmodels.ScanHistoryItem
-
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.animation.*
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,14 +29,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.rememberAsyncImagePainter
-import kotlinx.coroutines.launch
-import looksee.angelll.com.models.*
-import looksee.angelll.com.uifiles.LookSeeCard
-import looksee.angelll.com.ui.theme.LookSeeBlue
-import looksee.angelll.com.viewmodels.AuthViewModel
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlinx.coroutines.launch
+import looksee.angelll.com.models.LiveLandmarkInfoResponse
+import looksee.angelll.com.models.LiveLandmarkInfoService
+import looksee.angelll.com.ui.theme.LookSeeBlue
+import looksee.angelll.com.viewmodels.AuthViewModel
+import looksee.angelll.com.viewmodels.ScanHistoryItem
 
 private data class HistoryGroup(
     val title: String,
@@ -194,6 +193,7 @@ private fun HistoryRowItem(
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val context = LocalContext.current
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = {
             if (it == SwipeToDismissBoxValue.EndToStart) {
@@ -238,32 +238,42 @@ private fun HistoryRowItem(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding( vertical = 4.dp),
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Thumbnail or Initial Avatar
-                    if (!item.imageUrl.isNullOrBlank()) {
-                        Image(
-                            painter = rememberAsyncImagePainter(item.imageUrl),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                    val thumbUrl = item.resolvedThumbnailUrl
+                    val shape = if (!thumbUrl.isNullOrBlank()) RoundedCornerShape(10.dp) else CircleShape
+
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(shape)
+                            .background(LookSeeBlue.copy(alpha = 0.15f))
+                            .then(
+                                if (!thumbUrl.isNullOrBlank()) {
+                                    Modifier.border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+                                } else {
+                                    Modifier
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = item.effectiveDisplayName.take(1).uppercase(),
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = LookSeeBlue
                         )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(50.dp)
-                                .background(LookSeeBlue.copy(alpha = 0.15f), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = item.effectiveDisplayName.take(1).uppercase(),
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = LookSeeBlue
+                        if (!thumbUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(thumbUrl)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = item.effectiveDisplayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
                     }
@@ -334,6 +344,10 @@ fun HistoryDetailSheet(
         }
     }
 
+    val resolvedTitle = liveInfo?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+        ?: item.effectiveDisplayName.ifBlank { "Landmark" }
+    val resolvedThumbUrl = liveInfo?.resolvedThumbnailUrl ?: item.resolvedThumbnailUrl
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = Color(0xFF1C1C1E)
@@ -350,27 +364,36 @@ fun HistoryDetailSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                if (!item.imageUrl.isNullOrBlank()) {
-                    Image(
-                        painter = rememberAsyncImagePainter(item.imageUrl),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(60.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                val shape = if (!resolvedThumbUrl.isNullOrBlank()) RoundedCornerShape(12.dp) else CircleShape
+                Box(
+                    modifier = Modifier
+                        .size(60.dp)
+                        .clip(shape)
+                        .background(LookSeeBlue.copy(alpha = 0.2f))
+                        .then(
+                            if (!resolvedThumbUrl.isNullOrBlank()) {
+                                Modifier.border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                            } else {
+                                Modifier
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = resolvedTitle.take(1).uppercase(),
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = LookSeeBlue
                     )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(60.dp)
-                            .background(LookSeeBlue.copy(alpha = 0.2f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = item.effectiveDisplayName.take(1).uppercase(),
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = LookSeeBlue
+                    if (!resolvedThumbUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(resolvedThumbUrl)
+                                .crossfade(true)
+                                .build(),
+                            contentDescription = resolvedTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
@@ -380,7 +403,7 @@ fun HistoryDetailSheet(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = item.effectiveDisplayName.ifBlank { "Landmark" },
+                        text = resolvedTitle,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
@@ -448,9 +471,12 @@ fun HistoryDetailSheet(
                         Text(activePromo.description, fontSize = 14.sp, color = Color.White.copy(alpha = 0.8f))
                     }
                     if (!activePromo.imageUrl.isNullOrBlank()) {
-                        Image(
-                            painter = rememberAsyncImagePainter(activePromo.imageUrl),
-                            contentDescription = null,
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(activePromo.imageUrl)
+                                .crossfade(true)
+                                .build(),
+                            contentDescription = activePromo.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()

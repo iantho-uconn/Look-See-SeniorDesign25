@@ -1,9 +1,16 @@
 package looksee.angelll.com.models
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
 import com.google.gson.Gson
+import com.google.gson.GsonBuilder
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -15,6 +22,8 @@ import java.net.URL
 import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -91,6 +100,135 @@ sealed class PositiveUploadError(message: String) : Exception(message) {
     }
 }
 
+object LandmarkThumbnailProcessor {
+    private const val MAX_DIMENSION_PX = 720
+    private const val JPEG_QUALITY = 82
+
+    suspend fun extractVideoFrameZeroThumbnail(videoFile: File): ByteArray? =
+        withContext(Dispatchers.IO) {
+            if (!videoFile.isFile) return@withContext null
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(videoFile.absolutePath)
+                val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(0L)
+                    ?: return@withContext null
+                try {
+                    encodeResizedJpeg(frame)
+                } finally {
+                    frame.recycle()
+                }
+            } catch (e: Exception) {
+                Log.w("LookSee_Thumbnail", "Failed to extract video frame 0: ${e.message}")
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+
+    suspend fun prepareJpegThumbnail(context: Context, uri: Uri): ByteArray? =
+        withContext(Dispatchers.IO) {
+            val rawBytes = try {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            } catch (e: Exception) {
+                Log.w("LookSee_Thumbnail", "Failed to read image URI: ${e.message}")
+                null
+            } ?: return@withContext null
+            prepareJpegThumbnail(rawBytes)
+        }
+
+    suspend fun prepareJpegThumbnail(imageBytes: ByteArray): ByteArray? =
+        withContext(Dispatchers.IO) {
+            if (imageBytes.isEmpty()) return@withContext null
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+
+                var sampleSize = 1
+                var width = bounds.outWidth
+                var height = bounds.outHeight
+                while (max(width / 2, height / 2) >= MAX_DIMENSION_PX) {
+                    sampleSize *= 2
+                    width /= 2
+                    height /= 2
+                }
+
+                val decodeOptions = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                }
+                val decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, decodeOptions)
+                    ?: return@withContext null
+
+                val orientation = runCatching {
+                    ExifInterface(ByteArrayInputStream(imageBytes)).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL,
+                    )
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+                val oriented = applyExifOrientation(decoded, orientation)
+                if (oriented !== decoded) decoded.recycle()
+
+                try {
+                    encodeResizedJpeg(oriented)
+                } finally {
+                    oriented.recycle()
+                }
+            } catch (e: Exception) {
+                Log.w("LookSee_Thumbnail", "Failed to prepare JPEG thumbnail: ${e.message}")
+                null
+            }
+        }
+
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                matrix.setRotate(180f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setRotate(-90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+            else -> return bitmap
+        }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+
+    private fun encodeResizedJpeg(source: Bitmap): ByteArray {
+        val longestSide = max(source.width, source.height)
+        val bitmapToEncode = if (longestSide > MAX_DIMENSION_PX) {
+            val scale = MAX_DIMENSION_PX.toFloat() / longestSide.toFloat()
+            val targetWidth = (source.width * scale).roundToInt().coerceAtLeast(1)
+            val targetHeight = (source.height * scale).roundToInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
+        } else {
+            source
+        }
+
+        return try {
+            ByteArrayOutputStream().use { out ->
+                bitmapToEncode.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                out.toByteArray()
+            }
+        } finally {
+            if (bitmapToEncode !== source) {
+                bitmapToEncode.recycle()
+            }
+        }
+    }
+}
+
 class UploadService(
     val context: Context,
     val httpClient: UploadHttpClient,
@@ -99,13 +237,13 @@ class UploadService(
     constructor(context: Context) : this(
         context = context,
         httpClient = UrlConnectionUploadHttpClient(),
-        gson = Gson(),
+        gson = defaultUploadGson(),
     )
 
     internal constructor(
         context: Context,
         httpClient: UploadHttpClient,
-    ) : this(context, httpClient, Gson())
+    ) : this(context, httpClient, defaultUploadGson())
 
     private val uploadGuard = AtomicBoolean(false)
 
@@ -272,6 +410,11 @@ class UploadService(
             ),
         )
 
+        val uploadedThumbnailS3Key = uploadOptionalThumbnail(
+            initResponse = initResponse,
+            thumbnailBytesProvider = { LandmarkThumbnailProcessor.prepareJpegThumbnail(imageJpegData) },
+        )
+
         val completeRequest = CompleteSubmissionRequest(
             submissionId = initResponse.submissionId,
             s3Key = initResponse.s3Key,
@@ -285,6 +428,7 @@ class UploadService(
             latitude = latitude,
             longitude = longitude,
             horizontalAccuracy = horizontalAccuracy,
+            thumbnailS3Key = uploadedThumbnailS3Key,
         )
         finalizeSubmission(completeRequest, idToken)
 
@@ -331,7 +475,7 @@ class UploadService(
             val mergedUri = VideoMerger.mergeAndValidate(
                 context,
                 videoFiles.map { Uri.fromFile(it) },
-                MINIMUM_COMBINED_VIDEO_DURATION_SECONDS
+                MINIMUM_COMBINED_VIDEO_DURATION_SECONDS,
             )
             mergedFile = File(mergedUri.path!!)
             deleteAfterUpload = true
@@ -375,6 +519,13 @@ class UploadService(
                 ),
             )
 
+            val uploadedThumbnailS3Key = uploadOptionalThumbnail(
+                initResponse = initResponse,
+                thumbnailBytesProvider = {
+                    LandmarkThumbnailProcessor.extractVideoFrameZeroThumbnail(mergedFile)
+                },
+            )
+
             val completeRequest = CompleteSubmissionRequest(
                 submissionId = initResponse.submissionId,
                 s3Key = initResponse.s3Key,
@@ -388,6 +539,7 @@ class UploadService(
                 latitude = latitude,
                 longitude = longitude,
                 horizontalAccuracy = horizontalAccuracy,
+                thumbnailS3Key = uploadedThumbnailS3Key,
             )
             finalizeSubmission(completeRequest, idToken)
 
@@ -408,6 +560,53 @@ class UploadService(
         }
     }
 
+    private suspend fun uploadOptionalThumbnail(
+        initResponse: InitSubmissionResponse,
+        thumbnailBytesProvider: suspend () -> ByteArray?,
+    ): String? {
+        val uploadTarget = initResponse.thumbnailUploadUrl ?: return null
+        val thumbnailKey = initResponse.thumbnailS3Key?.trim().orEmpty()
+        if (thumbnailKey.isEmpty()) return null
+
+        return try {
+            val thumbnailBytes = thumbnailBytesProvider()
+            if (thumbnailBytes == null || thumbnailBytes.isEmpty()) {
+                Log.w("LookSee_UploadService", "Thumbnail bytes unavailable; skipping auto-thumbnail.")
+                return null
+            }
+
+            val response = when (uploadTarget) {
+                is BusinessMediaUploadTarget.Put -> httpClient.putBytes(
+                    url = uploadTarget.url,
+                    contentType = "image/jpeg",
+                    bytes = thumbnailBytes,
+                    timeoutMillis = API_TIMEOUT_MILLIS,
+                )
+                is BusinessMediaUploadTarget.Post -> httpClient.postMultipartBytes(
+                    presignedPost = uploadTarget.postData,
+                    contentType = "image/jpeg",
+                    filename = "thumbnail.jpg",
+                    bytes = thumbnailBytes,
+                    timeoutMillis = API_TIMEOUT_MILLIS,
+                )
+            }
+
+            if (response.statusCode in 200..299) {
+                Log.d("LookSee_UploadService", "Uploaded auto-thumbnail to $thumbnailKey")
+                thumbnailKey
+            } else {
+                Log.w(
+                    "LookSee_UploadService",
+                    "Auto-thumbnail S3 upload returned HTTP ${response.statusCode}; continuing without thumbnail.",
+                )
+                null
+            }
+        } catch (e: Exception) {
+            Log.w("LookSee_UploadService", "Auto-thumbnail upload failed; continuing without thumbnail: ${e.message}")
+            null
+        }
+    }
+
     private suspend fun initSubmission(
         request: InitSubmissionRequest,
         token: String,
@@ -417,7 +616,7 @@ class UploadService(
             authorization = normalizeAuthHeader(token),
             jsonBody = gson.toJson(request),
             timeoutMillis = API_TIMEOUT_MILLIS,
-            extraHeaders = mapOf("x-looksee-client-platform" to "android")
+            extraHeaders = mapOf("x-looksee-client-platform" to "android"),
         )
         validateApiResponse(response)
         return try {
@@ -446,7 +645,7 @@ class UploadService(
                 authorization = normalizeAuthHeader(token),
                 jsonBody = gson.toJson(request),
                 timeoutMillis = API_TIMEOUT_MILLIS,
-                extraHeaders = mapOf("x-looksee-client-platform" to "android")
+                extraHeaders = mapOf("x-looksee-client-platform" to "android"),
             ),
         )
     }
@@ -518,6 +717,14 @@ class UploadService(
         private const val API_TIMEOUT_MILLIS = 60_000
         private const val MEDIA_UPLOAD_TIMEOUT_MILLIS = 900_000
         private const val MINIMUM_COMBINED_VIDEO_DURATION_SECONDS = 1.0
+
+        private fun defaultUploadGson(): Gson =
+            GsonBuilder()
+                .registerTypeAdapter(
+                    BusinessMediaUploadTarget::class.java,
+                    BusinessMediaUploadTargetDeserializer(),
+                )
+                .create()
     }
 }
 
@@ -534,7 +741,7 @@ interface UploadHttpClient {
         authorization: String,
         jsonBody: String,
         timeoutMillis: Int,
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
     ): UploadHttpResponse
 
     suspend fun putFile(
@@ -574,7 +781,7 @@ class UrlConnectionUploadHttpClient : UploadHttpClient {
         authorization: String,
         jsonBody: String,
         timeoutMillis: Int,
-        extraHeaders: Map<String, String>
+        extraHeaders: Map<String, String>,
     ): UploadHttpResponse = withContext(Dispatchers.IO) {
         val bytes = jsonBody.toByteArray(Charsets.UTF_8)
         execute(url, "POST", timeoutMillis) { connection ->

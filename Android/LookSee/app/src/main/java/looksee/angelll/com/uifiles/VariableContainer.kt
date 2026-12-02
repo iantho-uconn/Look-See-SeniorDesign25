@@ -64,13 +64,22 @@ class VariableContainer private constructor() {
         }
 
         fun getDisplayName(landmarkId: String): String? {
+            val id = landmarkId.trim()
+            if (id.isEmpty()) return null
+            shared.displayNameOverrides[id]?.takeIf { it.isNotBlank() }?.let { return it }
             val context = appContext ?: return null
-            return looksee.angelll.com.models.SuppressionCache.shared(context).getDisplayName(landmarkId)
+            return looksee.angelll.com.models.SuppressionCache.shared(context)
+                .getDisplayName(id)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
         }
 
         fun getCoordinates(landmarkId: String): Pair<Double, Double>? {
+            val id = landmarkId.trim()
+            if (id.isEmpty()) return null
+            shared.coordinateOverrides[id]?.let { return it }
             val context = appContext ?: return null
-            return looksee.angelll.com.models.SuppressionCache.shared(context).getCoordinates(landmarkId)
+            return looksee.angelll.com.models.SuppressionCache.shared(context).getCoordinates(id)
         }
     }
 
@@ -91,6 +100,7 @@ class VariableContainer private constructor() {
     var landmarkDescription by mutableStateOf("No description is available for this landmark.")
     var landmarkURL by mutableStateOf("")
     var landmarkWebsiteUrl by mutableStateOf("")
+    var landmarkThumbnailUrl by mutableStateOf("")
 
     var landmarkId by mutableStateOf("")
     var landmarkClassIndex by mutableStateOf<Int?>(null)
@@ -135,6 +145,8 @@ class VariableContainer private constructor() {
 
     var inactiveLandmarkIds by mutableStateOf<Set<String>>(emptySet())
     var hiddenMapLandmarkIds by mutableStateOf<Set<String>>(emptySet())
+    var displayNameOverrides by mutableStateOf<Map<String, String>>(emptyMap())
+    var coordinateOverrides by mutableStateOf<Map<String, Pair<Double, Double>>>(emptyMap())
     private var locallyModifiedIds = mutableSetOf<String>()
 
     init {
@@ -189,7 +201,13 @@ class VariableContainer private constructor() {
             if (updatedModified.contains(id)) {
                 val localIsActive = !updatedInactive.contains(id)
                 val localIsVisible = !updatedHidden.contains(id)
-                if (item.isActive == localIsActive && (item.isVisibleOnMap == null || item.isVisibleOnMap == localIsVisible)) {
+                val activeMatches = item.isActive == localIsActive
+                val visibleMatches = if (item.isVisibleOnMap != null) {
+                    item.isVisibleOnMap == localIsVisible
+                } else {
+                    localIsVisible
+                }
+                if (activeMatches && visibleMatches) {
                     updatedModified.remove(id)
                 } else {
                     continue
@@ -227,11 +245,12 @@ class VariableContainer private constructor() {
             if (id.isEmpty()) continue
 
             val backendActive = item.isActive ?: true
-            val backendVisible = item.isVisibleOnMap ?: backendActive
+            val backendVisible = backendActive && (item.isVisibleOnMap ?: backendActive)
 
             if (updatedModified.contains(id)) {
                 val localIsActive = !updatedInactive.contains(id)
-                if (backendActive == localIsActive) {
+                val localIsVisible = !updatedHidden.contains(id)
+                if (backendActive == localIsActive && backendVisible == localIsVisible) {
                     updatedModified.remove(id)
                 } else {
                     continue
@@ -261,6 +280,7 @@ class VariableContainer private constructor() {
         val id = landmarkId.trim()
         if (id.isEmpty()) return
 
+        val effectiveVisible = isActive && isVisibleOnMap
         locallyModifiedIds.add(id)
 
         val updatedInactive = inactiveLandmarkIds.toMutableSet()
@@ -275,19 +295,22 @@ class VariableContainer private constructor() {
         inactiveLandmarkIds = updatedInactive
 
         val updatedHidden = hiddenMapLandmarkIds.toMutableSet()
-        if (isVisibleOnMap) {
+        if (effectiveVisible) {
             updatedHidden.remove(id)
         } else {
             updatedHidden.add(id)
+            if (this.landmarkId == id && this.isMapPin) {
+                dismissLandmark()
+            }
         }
         hiddenMapLandmarkIds = updatedHidden
 
-        if (allLandmarks.any { it.landmarkId == id }) {
+        if (allLandmarks.any { it.landmarkId.trim() == id }) {
             isUpdatingNearbyLocally = true
             try {
                 allLandmarks = allLandmarks.map { item ->
-                    if (item.landmarkId == id) {
-                        item.copy(isActive = isActive, isVisibleOnMap = isVisibleOnMap)
+                    if (item.landmarkId.trim() == id) {
+                        item.copy(isActive = isActive, isVisibleOnMap = effectiveVisible)
                     } else {
                         item
                     }
@@ -299,26 +322,41 @@ class VariableContainer private constructor() {
 
         persistSuppressionSets()
     }
-    
+
     fun setDisplayName(landmarkId: String, displayName: String) {
+        val id = landmarkId.trim()
+        val cleaned = displayName.trim()
+        if (id.isEmpty() || cleaned.isEmpty()) return
+
+        displayNameOverrides = displayNameOverrides + (id to cleaned)
+        if (this.landmarkId == id) {
+            this.landmarkName = cleaned
+        }
+
         val context = appContext ?: return
-        looksee.angelll.com.models.SuppressionCache.shared(context).setDisplayName(landmarkId, displayName)
+        looksee.angelll.com.models.SuppressionCache.shared(context).setDisplayName(id, cleaned)
     }
 
     fun setCoordinates(landmarkId: String, latitude: Double, longitude: Double) {
         val id = landmarkId.trim()
         if (id.isEmpty()) return
-        
+
+        coordinateOverrides = coordinateOverrides + (id to Pair(latitude, longitude))
+        if (this.landmarkId == id) {
+            mapLatitude = latitude
+            mapLongitude = longitude
+        }
+
         val context = appContext
         if (context != null) {
             looksee.angelll.com.models.SuppressionCache.shared(context).setCoordinates(id, latitude, longitude)
         }
 
-        if (allLandmarks.any { it.landmarkId == id }) {
+        if (allLandmarks.any { it.landmarkId.trim() == id }) {
             isUpdatingNearbyLocally = true
             try {
                 allLandmarks = allLandmarks.map { item ->
-                    if (item.landmarkId == id) {
+                    if (item.landmarkId.trim() == id) {
                         item.copy(latitude = latitude, longitude = longitude)
                     } else {
                         item
@@ -346,7 +384,7 @@ class VariableContainer private constructor() {
         landmarkTrainingRunId = trainingRunId
         landmarkDatasetClassName = entry.datasetClassName
 
-        landmarkName = entry.label
+        landmarkName = getDisplayName(entry.landmarkId) ?: entry.label
 
         val trimmedDescription = entry.shortDescription.trim()
 
@@ -382,7 +420,7 @@ class VariableContainer private constructor() {
                 trainingRunId: $trainingRunId
                 classIndex: ${entry.classIndex}
                 landmarkId: ${entry.landmarkId}
-                label: ${entry.label}
+                label: $landmarkName
                 confidence: ${String.format("%.1f", landmarkConfidence)}%
             """.trimIndent()
         )
@@ -399,12 +437,13 @@ class VariableContainer private constructor() {
         resetLandmarkDisplay()
 
         landmarkId = landmark.landmarkId
-        landmarkName = landmark.label
+        landmarkName = getDisplayName(landmark.landmarkId) ?: landmark.label
         landmarkDescription = landmark.shortDescription.ifEmpty { "No description is available for this landmark." }
 
+        val resolvedCoords = getCoordinates(landmark.landmarkId)
         isMapPin = true
-        mapLatitude = landmark.latitude
-        mapLongitude = landmark.longitude
+        mapLatitude = resolvedCoords?.first ?: landmark.latitude
+        mapLongitude = resolvedCoords?.second ?: landmark.longitude
         reportedOwnerId = landmark.createdBy
 
         landmarkWebsiteUrl = landmark.websiteUrl ?: ""
@@ -449,7 +488,7 @@ class VariableContainer private constructor() {
 
         infoView = true
 
-        println("✅ [Nearby Landmark Popup] Presenting landmark: ${landmark.label} (logo=$resolvedLogo)")
+        println("✅ [Nearby Landmark Popup] Presenting landmark: $landmarkName (logo=$resolvedLogo)")
     }
 
     fun dismissLandmark() {
@@ -467,6 +506,7 @@ class VariableContainer private constructor() {
         landmarkDescription = "No description is available for this landmark."
         landmarkURL = ""
         landmarkWebsiteUrl = ""
+        landmarkThumbnailUrl = ""
 
         landmarkId = ""
         landmarkClassIndex = null

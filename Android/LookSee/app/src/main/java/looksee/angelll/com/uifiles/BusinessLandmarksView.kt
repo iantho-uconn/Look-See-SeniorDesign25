@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
@@ -32,19 +33,20 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
-import androidx.localbroadcastmanager.content.LocalBroadcastManager
-import looksee.angelll.com.detection.Detector
-import looksee.angelll.com.models.OfflineMediaManager as ArchiveManager
-import looksee.angelll.com.models.AutoUploadManager as Uploader
-import looksee.angelll.com.detection.NetworkMonitor as Monitor
-import looksee.angelll.com.models.*
-import looksee.angelll.com.viewmodels.AuthViewModel
-import looksee.angelll.com.ui.theme.AppleBlue
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import looksee.angelll.com.detection.Detector
+import looksee.angelll.com.detection.NetworkMonitor as Monitor
+import looksee.angelll.com.models.*
+import looksee.angelll.com.models.AutoUploadManager as Uploader
+import looksee.angelll.com.models.OfflineMediaManager as ArchiveManager
+import looksee.angelll.com.ui.theme.AppleBlue
+import looksee.angelll.com.viewmodels.AuthViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -187,14 +189,22 @@ fun BusinessLandmarksView(
         return "($activeCount of $totalActive)"
     }
 
+    fun notifyGlobalNotificationsCheck() {
+        context.sendBroadcast(
+            Intent("CheckGlobalNotifications").setPackage(context.packageName)
+        )
+    }
+
     fun refreshLandmarksAndSearchIndex() {
         coroutineScope.launch {
             viewModel.refresh()
-            LocalBroadcastManager.getInstance(context).sendBroadcast(Intent("CheckGlobalNotifications"))
+            notifyGlobalNotificationsCheck()
         }
     }
 
     fun previewLandmarkPopup(landmark: BusinessLandmark) {
+        val active = landmark.isActive ?: true
+        val visibleOnMap = active && (landmark.isVisibleOnMap ?: true)
         infoView.presentNearbyLandmark(
             landmark = NearbyLandmark(
                 landmarkId = landmark.landmarkId,
@@ -206,8 +216,8 @@ fun BusinessLandmarksView(
                 promotion = landmark.promotion,
                 createdBy = landmark.ownerUserId,
                 websiteUrl = landmark.websiteUrl,
-                isActive = landmark.isActive ?: true,
-                isVisibleOnMap = true
+                isActive = active,
+                isVisibleOnMap = visibleOnMap
             ),
             allowInactivePreview = true
         )
@@ -227,7 +237,7 @@ fun BusinessLandmarksView(
         if (!hasLoadedOnce) {
             hasLoadedOnce = true
             viewModel.loadLandmarks()
-            LocalBroadcastManager.getInstance(context).sendBroadcast(Intent("CheckGlobalNotifications"))
+            notifyGlobalNotificationsCheck()
         }
     }
 
@@ -766,6 +776,7 @@ fun BusinessLandmarksView(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BusinessLandmarkRowWrapper(
     landmark: BusinessLandmark,
@@ -777,9 +788,12 @@ private fun BusinessLandmarkRowWrapper(
     onPreviewClick: () -> Unit,
     onDetailsClick: () -> Unit
 ) {
+    val context = LocalContext.current
     val needsMoreMedia = (landmark.status == "NEEDS_MORE_MEDIA") && !isProcessingNewData
     val selectionColor = AppleBlue
     val cardBg = if (isSelected) selectionColor.copy(alpha = 0.12f) else Color(0xFF1C1C1E)
+    val thumbUrl = landmark.resolvedThumbnailUrl
+    val isHiddenOnMap = (landmark.isActive != false) && (landmark.isVisibleOnMap == false)
 
     val badgeColor = when {
         isProcessingNewData -> Color(0xFF64D2FF)
@@ -817,58 +831,120 @@ private fun BusinessLandmarkRowWrapper(
             .clickable { onCardClick() }
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (isSelectionMode) {
-                    Icon(
-                        imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Outlined.Circle,
-                        contentDescription = null,
-                        tint = if (isSelected) selectionColor else Color.Gray,
-                        modifier = Modifier.size(24.dp).padding(top = 2.dp)
-                    )
-                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (isSelectionMode) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Outlined.Circle,
+                            contentDescription = null,
+                            tint = if (isSelected) selectionColor else Color.Gray,
+                            modifier = Modifier.size(24.dp).padding(top = 14.dp)
+                        )
+                    }
 
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = landmark.effectiveDisplayName,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-
-                    Text(
-                        text = landmark.displayDescription,
-                        fontSize = 14.sp,
-                        color = Color.Gray,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    if (!matchedPromotionTitle.isNullOrEmpty()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Default.LocalOffer, contentDescription = null, tint = Color(0xFFFF9F0A), modifier = Modifier.size(13.dp))
-                            Text(
-                                text = "Matched promotion: $matchedPromotionTitle",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFFF9F0A),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Image,
+                            contentDescription = null,
+                            tint = Color.Gray,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        if (!thumbUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(thumbUrl)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = landmark.effectiveDisplayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
                     }
 
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = landmark.effectiveDisplayName,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            Text(
+                                text = badgeText,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = badgeColor,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .background(badgeColor.copy(alpha = 0.15f), CircleShape)
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+
+                        Text(
+                            text = landmark.displayDescription,
+                            fontSize = 14.sp,
+                            color = Color.Gray,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (!matchedPromotionTitle.isNullOrEmpty()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.LocalOffer, contentDescription = null, tint = Color(0xFFFF9F0A), modifier = Modifier.size(13.dp))
+                        Text(
+                            text = "Matched promotion: $matchedPromotionTitle",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFFF9F0A),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (landmark.promotionEnabled == true) {
                             Row(
@@ -883,8 +959,25 @@ private fun BusinessLandmarkRowWrapper(
                             }
                         }
 
+                        if (isHiddenOnMap) {
+                            Row(
+                                modifier = Modifier
+                                    .background(Color.Gray.copy(alpha = 0.18f), CircleShape)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(11.dp))
+                                Text("Hidden on Map", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
+                            }
+                        }
+
                         if (landmark.latitude != null && landmark.longitude != null) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(vertical = 3.dp)
+                            ) {
                                 Icon(Icons.Default.Navigation, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(12.dp))
                                 Text(
                                     String.format(Locale.US, "%.4f, %.4f", landmark.latitude, landmark.longitude),
@@ -896,21 +989,6 @@ private fun BusinessLandmarkRowWrapper(
                             }
                         }
                     }
-                }
-
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = badgeText,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = badgeColor,
-                        modifier = Modifier
-                            .background(badgeColor.copy(alpha = 0.15f), CircleShape)
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
 
                     if (!isSelectionMode) {
                         Row(
@@ -918,7 +996,7 @@ private fun BusinessLandmarkRowWrapper(
                                 .clip(CircleShape)
                                 .background(selectionColor.copy(alpha = 0.12f))
                                 .clickable { onPreviewClick() }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -1050,10 +1128,12 @@ private fun SyncBannerRow(isUploading: Boolean, isOffline: Boolean, itemCount: I
             )
         }
         if (isUploading) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = primaryColor, strokeWidth = 2.dp)
+            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = primaryBlueOr(primaryColor), strokeWidth = 2.dp)
         }
     }
 }
+
+private fun primaryBlueOr(color: Color): Color = color
 
 @Composable
 private fun PendingRow(
@@ -1200,7 +1280,7 @@ private fun NeedsMoreMediaSheet(
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("More Media Required", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 Text(
-                    "We couldn't extract enough unique frames of ${landmark.label} to train a reliable model.",
+                    "We couldn't extract enough unique frames of ${landmark.effectiveDisplayName} to train a reliable model.",
                     fontSize = 14.sp,
                     color = Color.Gray,
                     textAlign = TextAlign.Center,
