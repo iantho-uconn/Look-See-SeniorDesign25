@@ -100,7 +100,7 @@ private struct BannerContainer: UIViewRepresentable {
             requested = true
             failed = false
             host.banner.adSize = AdSizeBanner
-            AdConsentManager.logPrivacyDiagnostics("Requesting attached 320x50 test banner")
+            AdConsentManager.logPrivacyDiagnostics("Requesting attached 320x50 banner")
             #if DEBUG
             print("[AdMob][Debug] Banner bounds=\(host.banner.bounds), adSize=\(host.banner.adSize.size)")
             #endif
@@ -118,7 +118,7 @@ private struct BannerContainer: UIViewRepresentable {
         func bannerViewDidReceiveAd(_ bannerView: BannerView) {
             failed = false
             retryTask?.cancel()
-            print("[AdMob] Test banner loaded")
+            print("[AdMob] Banner loaded")
         }
 
         func bannerView(
@@ -149,7 +149,11 @@ private final class FixedBannerHost: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        #if DEBUG
         banner.adUnitID = "ca-app-pub-3940256099942544/2435281174"
+        #else
+        banner.adUnitID = "ca-app-pub-5429140774219116/6758505065"
+        #endif
         banner.frame = CGRect(x: 0, y: 0, width: 320, height: 50)
         addSubview(banner)
     }
