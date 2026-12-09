@@ -61,7 +61,7 @@ fun AdBannerView(onLoadStateChanged: (Boolean) -> Unit) {
                     }
                 }
                 onDispose {
-                    banner.adListener = null
+                    banner.adListener = object : AdListener () {}
                     banner.destroy()
                     reportLoadState(false)
                 }
