@@ -42,6 +42,7 @@ class AuthViewModel: ObservableObject {
     }
 
     @Published var requiresNewPassword = false
+    @Published private(set) var pendingVerificationEmail: String?
 
     // TOKEN / SUB / PROFILE TRACKERS
     @Published var tokenBalance: Int = 0
@@ -124,6 +125,7 @@ class AuthViewModel: ObservableObject {
     @discardableResult
     func signInAndLoad(username: String, password: String) async -> Bool {
         subscriptionStatusUserId = nil
+        pendingVerificationEmail = nil
         let normalizedEmail = username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         do {
@@ -134,7 +136,8 @@ class AuthViewModel: ObservableObject {
                     requiresNewPassword = true
                     errorMessage = String(localized: "Please enter a new permanent password.")
                 case .confirmSignUp:
-                    errorMessage = String(localized: "Account not verified. Please check your email for a confirmation code.")
+                    pendingVerificationEmail = normalizedEmail
+                    errorMessage = ""
                 case .resetPassword:
                     errorMessage = String(localized: "Password reset required.")
                 default:
@@ -171,7 +174,13 @@ class AuthViewModel: ObservableObject {
             await fetchUserUsageStats(force: true)
             return true
         } catch let error as AuthError {
-            errorMessage = friendlyMessage(for: error)
+            let underlyingError = error.underlyingError.map { String(describing: $0) } ?? ""
+            if underlyingError.localizedCaseInsensitiveContains("UserNotConfirmed") {
+                pendingVerificationEmail = normalizedEmail
+                errorMessage = ""
+            } else {
+                errorMessage = friendlyMessage(for: error)
+            }
             isSignedIn = false
             return false
         } catch {
@@ -851,7 +860,6 @@ class AuthViewModel: ObservableObject {
         case .service(_, _, let underlyingError):
             let description = underlyingError.map { "\($0)" } ?? ""
             if description.contains("UserNotFound") { return String(localized: "No account found with that email.") }
-            if description.contains("UserNotConfirmed") { return String(localized: "Please verify your email.") }
             return String(localized: "Something went wrong. Please try again.")
         default: return String(localized: "Something went wrong. Please try again.")
         }

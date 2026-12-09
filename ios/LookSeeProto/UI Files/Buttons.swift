@@ -22,6 +22,7 @@ struct Buttons: View {
     @State private var showLogin = false // Merged from teammate
     @State private var showBusinessPlans = false
     @State private var currentTab = 0
+    @State private var hasLoadedBanner = false
 
     @StateObject private var signupPresenter = SettingsPresenter()
 
@@ -231,12 +232,13 @@ struct Buttons: View {
                     value: infoView.infoView
                 )
             }
-            .padding(.bottom, shouldShowBanner ? 62 : 0)
+            .padding(.bottom, shouldShowBanner && hasLoadedBanner ? 62 : 0)
             .overlay(alignment: .bottom) {
                 if shouldShowBanner {
-                    AdBannerView()
+                    AdBannerView(loadState: $hasLoadedBanner)
                         .padding(.top, 12)
-                        .background(Color(uiColor: .systemBackground))
+                        .background(hasLoadedBanner ? Color(uiColor: .systemBackground) : Color.clear)
+                        .allowsHitTesting(hasLoadedBanner)
                 }
             }
             .fullScreenCover(isPresented: $showMyLandmarksFromAlert) {
