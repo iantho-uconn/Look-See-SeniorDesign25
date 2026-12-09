@@ -19,6 +19,7 @@ import com.amplifyframework.storage.s3.AWSS3StoragePlugin
 import io.sentry.android.core.SentryAndroid
 import kotlinx.coroutines.launch
 import looksee.angelll.com.models.BusinessLandmark
+import looksee.angelll.com.services.AdConsentManager
 import looksee.angelll.com.ui.theme.LookSeeTheme
 import looksee.angelll.com.uifiles.*
 import looksee.angelll.com.viewmodels.AuthState
@@ -46,6 +47,8 @@ class MainActivity : ComponentActivity() {
 
         configureAmplify()
         configureSentry()
+
+        AdConsentManager.get(this).start(this)
 
         setContent {
             LookSeeTheme {

@@ -111,11 +111,10 @@ fun ButtonsScreen(
         }
     }
 
-    val shouldShowBanner by remember {
-        derivedStateOf {
-            isScanCameraActive && !infoView.infoView && !showSignUpPrompt && isScanTab
-        }
-    }
+    val consentManager = remember(context) { looksee.angelll.com.services.AdConsentManager.get(context) }
+    val shouldRequestBanner = isScanCameraActive && !infoView.infoView && !isBusinessMode &&
+        consentManager.adsReady
+    var hasLoadedBanner by remember { mutableStateOf(false) }
 
     val view = LocalView.current
     DisposableEffect(isScanCameraActive) {
@@ -388,7 +387,7 @@ fun ButtonsScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = if (shouldShowBanner) 12.dp else 24.dp),
+                        .padding(bottom = if (shouldRequestBanner && hasLoadedBanner) 12.dp else 24.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
@@ -444,18 +443,10 @@ fun ButtonsScreen(
                 }
             }
 
-            if (shouldShowBanner) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AdBannerView(looksee.angelll.com.services.AdConsentManager(context))
-                }
-            } else {
-                Spacer(Modifier.navigationBarsPadding())
+            if (shouldRequestBanner) {
+                AdBannerView(onLoadStateChanged = { hasLoadedBanner = it })
             }
+            Spacer(Modifier.navigationBarsPadding())
         }
 
         AnimatedVisibility(

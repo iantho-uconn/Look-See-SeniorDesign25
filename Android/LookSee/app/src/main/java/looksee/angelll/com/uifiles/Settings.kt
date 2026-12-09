@@ -440,7 +440,7 @@ fun SettingsScreen(
                     }
                     HorizontalDivider(modifier = Modifier.padding(start = 52.dp), color = Color.White.copy(alpha = 0.1f))
 
-                    val consentManager = remember { AdConsentManager(context) }
+                    val consentManager = remember(context) { AdConsentManager.get(context) }
                     if (consentManager.isPrivacyOptionsRequired) {
                         LookSeeRow(
                             icon = Icons.Default.Tune,
@@ -453,8 +453,10 @@ fun SettingsScreen(
                                 showPrivacyOptionsError = false
                                 val activity = context as? android.app.Activity
                                 if (activity != null) {
-                                    consentManager.showPrivacyOptions(activity)
-                                    isOpeningPrivacyOptions = false
+                                    consentManager.showPrivacyOptions(activity) { success ->
+                                        isOpeningPrivacyOptions = false
+                                        showPrivacyOptionsError = !success
+                                    }
                                 } else {
                                     isOpeningPrivacyOptions = false
                                     showPrivacyOptionsError = true

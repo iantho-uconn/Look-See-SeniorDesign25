@@ -14,6 +14,14 @@ val localProperties = Properties().apply {
 }
 val mapsApiKey: String = localProperties.getProperty("MAPS_API_KEY") ?: ""
 val sentryDsn: String = localProperties.getProperty("SENTRY_DSN") ?: ""
+val sampleAdMobAppId = "ca-app-pub-3940256099942544~3347511713"
+val androidAdMobAppId = localProperties.getProperty("ADMOB_ANDROID_APP_ID", "").trim()
+val androidAdMobBannerId = localProperties.getProperty("ADMOB_ANDROID_BANNER_ID", "").trim()
+val hasReleaseAds = androidAdMobAppId.matches(Regex("ca-app-pub-[0-9]+~[0-9]+")) &&
+    androidAdMobBannerId.matches(Regex("ca-app-pub-[0-9]+/[0-9]+")) &&
+    androidAdMobAppId != sampleAdMobAppId &&
+    androidAdMobAppId.substringBefore('~') == androidAdMobBannerId.substringBefore('/')
+
 
 android {
     namespace = "looksee.angelll.com"
@@ -35,7 +43,14 @@ android {
     }
 
     buildTypes {
+        debug {
+            manifestPlaceholders["ADMOB_APP_ID"] = sampleAdMobAppId
+            buildConfigField("String", "ADMOB_BANNER_ID", "\"ca-app-pub-3940256099942544/6300978111\"")
+        }
         release {
+            manifestPlaceholders["ADMOB_APP_ID"] = if (hasReleaseAds) androidAdMobAppId else sampleAdMobAppId
+            val bannerId = if (hasReleaseAds) androidAdMobBannerId else ""
+            buildConfigField("String", "ADMOB_BANNER_ID", "\"$bannerId\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
