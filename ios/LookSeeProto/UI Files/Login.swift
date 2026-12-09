@@ -104,23 +104,10 @@ struct Login: View {
                                     .font(.caption)
                                     .foregroundStyle(Color.white.opacity(0.5))
 
-                                SecureField("••••••••", text: $password)
-                                    .focused($IsKeyboard)
-                                    .textContentType(.password)
-                                    .autocorrectionDisabled(true)
-                                    .padding(14)
-                                    .background(Color(red: 0.18, green: 0.18, blue: 0.24))
-                                    .foregroundStyle(.white)
-                                    .cornerRadius(12)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12)
-                                            .stroke(
-                                                Color(red: 0.22, green: 0.49, blue: 1.00)
-                                                    .opacity(0.3),
-                                                lineWidth: 0.5
-                                            )
-                                    )
-                                    .colorScheme(.dark)
+                                LoginRevealablePasswordField(
+                                    password: $password,
+                                    isKeyboard: $IsKeyboard
+                                )
 
                                 HStack {
                                     Spacer()
@@ -340,6 +327,83 @@ struct Login: View {
                 await MainActor.run {
                     vm.errorMessage = "Failed to resend code: \(error.localizedDescription)"
                 }
+            }
+        }
+    }
+}
+
+
+private struct LoginRevealablePasswordField: View {
+    @Binding var password: String
+    var isKeyboard: FocusState<Bool>.Binding
+    @State private var isPasswordVisible = false
+    @FocusState private var activeField: Field?
+
+    private enum Field { case secure, plain }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack(alignment: .leading) {
+                TextField(
+                    "Password",
+                    text: $password,
+                    prompt: Text("Enter your password").foregroundStyle(Color.white.opacity(0.5))
+                )
+                .focused($activeField, equals: .plain)
+                .textContentType(.password)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+                .opacity(isPasswordVisible ? 1 : 0)
+                .allowsHitTesting(isPasswordVisible)
+
+                SecureField(
+                    "Password",
+                    text: $password,
+                    prompt: Text("••••••••").foregroundStyle(Color.white.opacity(0.5))
+                )
+                .focused($activeField, equals: .secure)
+                .textContentType(.password)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+                .opacity(isPasswordVisible ? 0 : 1)
+                .allowsHitTesting(!isPasswordVisible)
+            }
+            .frame(height: 22)
+
+            Button {
+                let wasFocused = (activeField != nil)
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    isPasswordVisible.toggle()
+                    if wasFocused {
+                        activeField = isPasswordVisible ? .plain : .secure
+                    }
+                }
+            } label: {
+                Image(systemName: isPasswordVisible ? "eye.slash.fill" : "eye.fill")
+                    .foregroundStyle(Color.white.opacity(0.75))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isPasswordVisible ? "Hide password" : "Show password")
+        }
+        .padding(14)
+        .background(Color(red: 0.18, green: 0.18, blue: 0.24))
+        .foregroundStyle(.white)
+        .cornerRadius(12)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(
+                    Color(red: 0.22, green: 0.49, blue: 1.00).opacity(0.3),
+                    lineWidth: 0.5
+                )
+        )
+        .colorScheme(.dark)
+        .onChange(of: isKeyboard.wrappedValue) { _, newValue in
+            if !newValue {
+                activeField = nil
             }
         }
     }

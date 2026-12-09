@@ -209,12 +209,61 @@ class AuthViewModel: ObservableObject {
         }
     }
 
+    private func clearAccountScopedCaches(previousEmail: String) {
+        BusinessLandmarksViewModel.clearCache()
+        UserDefaults.standard.removeObject(forKey: "dismissedGlobalNotifs_v4")
+        if !previousEmail.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "isFreeTrial_\(previousEmail)")
+        }
+    }
+
+    func deleteAccount() async -> (Bool, String?) {
+        guard let url = URL(string: "https://d11vl3v9w133rh.cloudfront.net/account/delete") else {
+            return (false, "Invalid account deletion endpoint.")
+        }
+
+        let idToken = await fetchIdToken()
+        guard !idToken.isEmpty else {
+            return (false, "Your session expired. Please sign in again and retry.")
+        }
+
+        var request = await authorizedJSONRequest(url: url, body: Data("{}".utf8))
+        request.timeoutInterval = 60
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                return (false, "Unexpected server response.")
+            }
+
+            if (200...299).contains(http.statusCode) {
+                return (true, nil)
+            }
+
+            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let msg = (json["error"] as? String) ?? (json["message"] as? String),
+               !msg.isEmpty {
+                return (false, msg)
+            }
+
+            return (false, "Could not delete account (HTTP \(http.statusCode)). Please try again.")
+        } catch {
+            return (false, "Network error while deleting account: \(error.localizedDescription)")
+        }
+    }
+
     func signOut(authState: AuthState) {
+        let emailToClear = self.userEmail
+        clearAccountScopedCaches(previousEmail: emailToClear)
+
         Task {
             await AuthService.shared.signOut()
             await authState.signOut()
 
             await MainActor.run {
+                self.clearAccountScopedCaches(previousEmail: emailToClear)
+                self.lastStatsFetchTime = .distantPast
+                self.subscriptionExpiresAt = 0
                 self.isSignedIn = false
                 self.requiresNewPassword = false
                 self.tokenBalance = 0
@@ -252,6 +301,9 @@ class AuthViewModel: ObservableObject {
             print("❌ Failed to fetch user details: \(error)")
             let errString = "\(error)"
             if errString.contains("userNotFound") || errString.contains("NotAuthorizedException") || errString.contains("deleted") {
+                self.clearAccountScopedCaches(previousEmail: self.userEmail)
+                self.lastStatsFetchTime = .distantPast
+                self.subscriptionExpiresAt = 0
                 _ = await Amplify.Auth.signOut()
                 self.isSignedIn = false
                 self.userId = ""

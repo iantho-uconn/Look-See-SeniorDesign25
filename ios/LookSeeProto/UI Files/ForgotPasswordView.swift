@@ -125,10 +125,15 @@ struct ForgotPasswordView: View {
                     }
                 }
             }
-            .contentShape(Rectangle())
-                        .onTapGesture {
-                            IsKeyboard = false
-                        }
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        IsKeyboard = false
+                    }
+                }
+            }
             .navigationTitle("Forgot Password")
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(isWorking)

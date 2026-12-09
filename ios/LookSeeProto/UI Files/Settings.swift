@@ -456,11 +456,7 @@ struct Settings: View {
     }
     
     private var guestPromoCard: some View {
-        ZStack(alignment: .leading) {
-            LinearGradient(colors: [Color(red: 0.08, green: 0.15, blue: 0.35), Color(red: 0.05, green: 0.05, blue: 0.12)], startPoint: .topLeading, endPoint: .bottomTrailing)
-            Image(systemName: "waveform.path.ecg").resizable().scaledToFill().foregroundStyle(primaryColor.opacity(0.1)).frame(height: 140).clipped()
-
-            VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 16) {
                     ZStack {
                         Circle().fill(primaryColor)
@@ -510,9 +506,22 @@ struct Settings: View {
                         }.buttonStyle(.plain)
                     }
                 }
-            }.padding(20)
+        }
+        .padding(20)
+        .background {
+            ZStack(alignment: .leading) {
+                LinearGradient(colors: [Color(red: 0.08, green: 0.15, blue: 0.35), Color(red: 0.05, green: 0.05, blue: 0.12)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                Image(systemName: "waveform.path.ecg")
+                    .resizable()
+                    .scaledToFill()
+                    .foregroundStyle(primaryColor.opacity(0.1))
+                    .frame(height: 140)
+                    .clipped()
+            }
+            .allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(LinearGradient(colors: [primaryColor.opacity(0.5), .clear], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
         .shadow(color: .black.opacity(0.1), radius: 15, x: 0, y: 5)
         .padding(.horizontal)
