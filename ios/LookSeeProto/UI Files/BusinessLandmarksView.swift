@@ -68,6 +68,7 @@ struct BusinessLandmarksView: View {
         ScrollView {
             LazyVStack(spacing: 24) {
                 pendingUploadsSection
+                moderationReviewSection
                 processingNewDataSection
                 needsAttentionSection
                 preparingDataSection
@@ -84,6 +85,19 @@ struct BusinessLandmarksView: View {
         .animation(.default, value: processingNewDataLandmarks.map(\.landmarkId))
         .refreshable {
             await refreshLandmarksAndSearchIndex()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .lookSeeModerationPushReceived)) { _ in
+            Task { await refreshLandmarksAndSearchIndex() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .lookSeeModerationPushTapped)) { note in
+            let targetId = note.userInfo?["landmarkId"] as? String
+            Task {
+                await refreshLandmarksAndSearchIndex()
+                if let targetId,
+                   let match = viewModel.landmarks.first(where: { $0.landmarkId == targetId }) {
+                    landmarkToOpen = match
+                }
+            }
         }
     }
 
@@ -248,6 +262,24 @@ struct BusinessLandmarksView: View {
     }
 
     @ViewBuilder
+    private var moderationReviewSection: some View {
+        if !moderationReviewLandmarks.isEmpty {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                Text("Rejected & Under Review")
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .foregroundStyle(.red)
+                    .textCase(.uppercase)
+                    .padding(.horizontal, 20)
+
+                ForEach(moderationReviewLandmarks) { landmark in
+                    landmarkRowLink(for: landmark)
+                        .padding(.horizontal)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     private var needsAttentionSection: some View {
         if !actionNeededLandmarks.isEmpty {
             LazyVStack(alignment: .leading, spacing: 12) {
@@ -400,7 +432,7 @@ struct BusinessLandmarksView: View {
 
     private var hasOnlyProcessingOrActionNeededLandmarks: Bool {
         activeLandmarks.isEmpty && displayedLandmarks.contains { landmark in
-            landmark.status == "NEEDS_MORE_MEDIA" || landmark.isProcessing || isProcessingNewData(landmark)
+            landmark.isModerationLocked || landmark.status == "NEEDS_MORE_MEDIA" || landmark.isProcessing || isProcessingNewData(landmark)
         }
     }
 
@@ -465,6 +497,10 @@ struct BusinessLandmarksView: View {
         }
     }
 
+    private var moderationReviewLandmarks: [BusinessLandmark] {
+        displayedLandmarks.filter { $0.isModerationLocked }
+    }
+
     private var actionNeededLandmarks: [BusinessLandmark] {
         displayedLandmarks.filter { landmark in
             landmark.status == "NEEDS_MORE_MEDIA" && !isProcessingNewData(landmark)
@@ -473,7 +509,7 @@ struct BusinessLandmarksView: View {
 
     private var processingNewDataLandmarks: [BusinessLandmark] {
         displayedLandmarks.filter { landmark in
-            isProcessingNewData(landmark)
+            !landmark.isModerationLocked && isProcessingNewData(landmark)
         }
     }
 
@@ -494,7 +530,7 @@ struct BusinessLandmarksView: View {
     }
 
     private var activeLandmarks: [BusinessLandmark] {
-        let pipelineStates = ["NEEDS_MORE_MEDIA", "PREPARING_DATA", "PENDING_TRAINING", "TRAINING_MODEL", "OPTIMIZING_MODEL"]
+        let pipelineStates = ["REJECTED", "APPEAL_PENDING", "NEEDS_MORE_MEDIA", "PREPARING_DATA", "PENDING_TRAINING", "TRAINING_MODEL", "OPTIMIZING_MODEL"]
 
         return displayedLandmarks.filter { landmark in
             !pipelineStates.contains(landmark.status ?? "") &&
@@ -508,7 +544,7 @@ struct BusinessLandmarksView: View {
     private func activeLandmarkCountText(activeCount: Int) -> String {
         guard !cleanedSearchText.isEmpty else { return "(\(activeCount))" }
 
-        let pipelineStates = ["NEEDS_MORE_MEDIA", "PREPARING_DATA", "PENDING_TRAINING", "TRAINING_MODEL", "OPTIMIZING_MODEL"]
+        let pipelineStates = ["REJECTED", "APPEAL_PENDING", "NEEDS_MORE_MEDIA", "PREPARING_DATA", "PENDING_TRAINING", "TRAINING_MODEL", "OPTIMIZING_MODEL"]
         let totalActive = viewModel.landmarks.filter { landmark in
             !pipelineStates.contains(landmark.status ?? "") &&
             !landmark.isProcessing &&
@@ -928,6 +964,8 @@ private struct BusinessLandmarkRow: View {
     private let selectionColor = Color(red: 0.22, green: 0.49, blue: 1.00)
 
     private var badgeColor: Color {
+        if landmark.isRejected { return .red }
+        if landmark.isAppealPending { return .orange }
         if isProcessingNewData { return .cyan }
         switch landmark.status {
         case "NEEDS_MORE_MEDIA": return .red
@@ -940,6 +978,8 @@ private struct BusinessLandmarkRow: View {
     }
 
     private var badgeText: String {
+        if landmark.isRejected { return "REJECTED" }
+        if landmark.isAppealPending { return "UNDER REVIEW" }
         if isProcessingNewData { return "PROCESSING NEW DATA" }
         switch landmark.status {
         case "NEEDS_MORE_MEDIA": return "NEEDS MEDIA"

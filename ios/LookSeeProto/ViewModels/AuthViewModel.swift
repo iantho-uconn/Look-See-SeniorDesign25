@@ -770,6 +770,11 @@ class AuthViewModel: ObservableObject {
                     if err.contains("ERR_USERNAME_TAKEN") {
                         return (false, "That username is already taken.")
                     }
+                    if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let cleanMsg = (json["error"] as? String ?? json["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !cleanMsg.isEmpty {
+                        return (false, cleanMsg)
+                    }
                     return (false, "Server Error: \(err)")
                 }
             }

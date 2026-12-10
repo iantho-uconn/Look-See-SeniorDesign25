@@ -29,6 +29,20 @@ struct BusinessLandmarkDeleteResponse: Decodable {
     let status: String?
 }
 
+struct BusinessLandmarkAppealRequest: Encodable {
+    let message: String
+}
+
+struct BusinessLandmarkAppealResponse: Decodable {
+    let ok: Bool
+    let landmarkId: String
+    let status: String?
+    let appealStatus: String?
+    let ticketId: String?
+    let tokenHoldStatus: String?
+    let message: String?
+}
+
 struct BusinessLandmark: Codable, Identifiable, Hashable {
     let landmarkId: String
     let label: String
@@ -56,6 +70,16 @@ struct BusinessLandmark: Codable, Identifiable, Hashable {
     let requiredFrames: Int?
     let secondsNeeded: Int?
 
+    // Moderation & Appeal Fields
+    let rejectionReason: String?
+    let rejectionCategory: String?
+    let rejectedAt: Int?
+    let appealStatus: String?
+    let appealMessage: String?
+    let appealTicketId: String?
+    let appealSubmittedAt: Int?
+    let tokenHoldStatus: String?
+
     init(
         landmarkId: String,
         label: String,
@@ -79,7 +103,15 @@ struct BusinessLandmark: Codable, Identifiable, Hashable {
         status: String?,
         cleanFrameCount: Int?,
         requiredFrames: Int?,
-        secondsNeeded: Int?
+        secondsNeeded: Int?,
+        rejectionReason: String? = nil,
+        rejectionCategory: String? = nil,
+        rejectedAt: Int? = nil,
+        appealStatus: String? = nil,
+        appealMessage: String? = nil,
+        appealTicketId: String? = nil,
+        appealSubmittedAt: Int? = nil,
+        tokenHoldStatus: String? = nil
     ) {
         self.landmarkId = landmarkId
         self.label = label
@@ -104,6 +136,14 @@ struct BusinessLandmark: Codable, Identifiable, Hashable {
         self.cleanFrameCount = cleanFrameCount
         self.requiredFrames = requiredFrames
         self.secondsNeeded = secondsNeeded
+        self.rejectionReason = rejectionReason
+        self.rejectionCategory = rejectionCategory
+        self.rejectedAt = rejectedAt
+        self.appealStatus = appealStatus
+        self.appealMessage = appealMessage
+        self.appealTicketId = appealTicketId
+        self.appealSubmittedAt = appealSubmittedAt
+        self.tokenHoldStatus = tokenHoldStatus
     }
 
     var id: String { landmarkId }
@@ -134,6 +174,8 @@ struct BusinessLandmark: Codable, Identifiable, Hashable {
 
     var displayStatus: String {
         switch status {
+        case "REJECTED": return "Rejected"
+        case "APPEAL_PENDING": return "Under Review"
         case "NEEDS_MORE_MEDIA": return "Action Needed"
         case "PREPARING_DATA": return "Preparing Data"
         case "PENDING_TRAINING": return "Waiting for Training"
@@ -141,6 +183,22 @@ struct BusinessLandmark: Codable, Identifiable, Hashable {
         case "OPTIMIZING_MODEL": return "Optimizing for iOS"
         default: return isActive == false ? "Inactive" : "Active"
         }
+    }
+
+    var isRejected: Bool {
+        status?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "REJECTED"
+    }
+
+    var isAppealPending: Bool {
+        status?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "APPEAL_PENDING"
+    }
+
+    var isModerationLocked: Bool {
+        isRejected || isAppealPending
+    }
+
+    var hasExhaustedAppeal: Bool {
+        appealStatus?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "DENIED"
     }
 
     var isProcessing: Bool {
@@ -326,7 +384,15 @@ enum BusinessLandmarkServiceError: LocalizedError {
         switch self {
         case .notSignedIn: return "You must be signed in before managing landmarks."
         case .tokensUnavailable: return "Cognito tokens were unavailable."
-        case .badStatus(let code, let body): return "API error \(code): \(body)"
+        case .badStatus(let code, let body):
+            if let data = body.data(using: .utf8),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let msg = (json["error"] as? String ?? json["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !msg.isEmpty {
+                    return msg
+                }
+            }
+            return "API error \(code): \(body)"
         case .backendRejected(let message): return message
         case .invalidUploadURL: return "The upload URL returned by the server was invalid."
         case .noHardNegativeUploadTarget: return "The hard-negative upload request did not return an upload target."
@@ -593,6 +659,30 @@ final class BusinessLandmarkService {
 
         let decoded = try JSONDecoder().decode(BusinessLandmarkUpdateResponse.self, from: data)
         return decoded.item
+    }
+
+    func submitLandmarkAppeal(
+        landmarkId: String,
+        message: String
+    ) async throws -> BusinessLandmarkAppealResponse {
+        let url = baseURL
+            .appendingPathComponent("business")
+            .appendingPathComponent("landmarks")
+            .appendingPathComponent(landmarkId)
+            .appendingPathComponent("appeal")
+
+        let requestBody = try JSONEncoder().encode(BusinessLandmarkAppealRequest(message: message))
+        let request = try await authorizedRequest(url: url, method: "POST", body: requestBody)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
+        let responseBody = String(data: data, encoding: .utf8) ?? ""
+
+        guard (200...299).contains(statusCode) else {
+            throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
+        }
+
+        return try JSONDecoder().decode(BusinessLandmarkAppealResponse.self, from: data)
     }
 
     func deleteLandmark(

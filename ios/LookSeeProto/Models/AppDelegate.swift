@@ -9,6 +9,11 @@ import SwiftUI
 import UserNotifications
 import CryptoKit
 
+extension Notification.Name {
+    static let lookSeeModerationPushReceived = Notification.Name("LookSeeModerationPushReceived")
+    static let lookSeeModerationPushTapped = Notification.Name("LookSeeModerationPushTapped")
+}
+
 class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     
     private static let cachedTokenKey = "LookSee_CachedAPNsDeviceToken"
@@ -39,7 +44,29 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        let userInfo = notification.request.content.userInfo
+        if let type = userInfo["notificationType"] as? String,
+           ["LANDMARK_REJECTED", "APPEAL_APPROVED", "APPEAL_DENIED"].contains(type) {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .lookSeeModerationPushReceived, object: nil, userInfo: userInfo)
+            }
+        }
         completionHandler([.banner, .list, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let userInfo = response.notification.request.content.userInfo
+        if let type = userInfo["notificationType"] as? String,
+           ["LANDMARK_REJECTED", "APPEAL_APPROVED", "APPEAL_DENIED"].contains(type) {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .lookSeeModerationPushTapped, object: nil, userInfo: userInfo)
+            }
+        }
+        completionHandler()
     }
     
     func application(
