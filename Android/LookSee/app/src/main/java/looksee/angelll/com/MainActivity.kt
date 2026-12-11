@@ -25,6 +25,7 @@ import io.sentry.android.core.SentryAndroid
 import kotlinx.coroutines.launch
 import looksee.angelll.com.models.AppAttestService
 import looksee.angelll.com.models.BusinessLandmark
+import looksee.angelll.com.services.AdConsentManager
 import looksee.angelll.com.services.LookSeeFirebaseMessagingService
 import looksee.angelll.com.ui.theme.LookSeeTheme
 import looksee.angelll.com.uifiles.*
@@ -66,6 +67,8 @@ class MainActivity : ComponentActivity() {
         AppAttestService.init(applicationContext)
         LookSeeFirebaseMessagingService.ensureNotificationChannel(applicationContext)
         requestNotificationPermissionIfNeeded()
+
+        AdConsentManager.get(this).start(this)
 
         setContent {
             LookSeeTheme {

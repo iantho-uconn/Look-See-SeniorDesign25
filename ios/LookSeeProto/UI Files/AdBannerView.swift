@@ -13,28 +13,52 @@ import UIKit
 struct AdBannerView: View {
     @EnvironmentObject private var consent: AdConsentManager
 
+    var loadState: Binding<Bool>? = nil
+
     var body: some View {
         GeometryReader { geometry in
             if consent.adsReady && geometry.size.width >= 320 {
-                BannerContainer(recoveryGeneration: consent.recoveryGeneration)
-                    .frame(width: 320, height: 50)
-                    .frame(
-                        width: geometry.size.width,
-                        height: 50,
-                        alignment: .center
-                    )
+                BannerSlot(
+                    width: geometry.size.width,
+                    recoveryGeneration: consent.recoveryGeneration,
+                    loadState: loadState
+                )
             }
         }
         .frame(height: 50)
-        .background(Color(uiColor: .systemBackground))
+    }
+}
+
+private struct BannerSlot: View {
+    let width: CGFloat
+    let recoveryGeneration: Int
+    let loadState: Binding<Bool>?
+    @State private var hasLoadedAd = false
+
+    var body: some View {
+        BannerContainer(
+            recoveryGeneration: recoveryGeneration,
+            hasLoadedAd: $hasLoadedAd
+        )
+        .frame(width: 320, height: 50)
+        .frame(width: width, height: 50)
+        .background(hasLoadedAd ? Color(uiColor: .systemBackground) : Color.clear)
+        .opacity(hasLoadedAd ? 1 : 0)
+        .onChange(of: hasLoadedAd) { _, loaded in
+            loadState?.wrappedValue = loaded
+        }
+        .onDisappear {
+            loadState?.wrappedValue = false
+        }
     }
 }
 
 private struct BannerContainer: UIViewRepresentable {
     let recoveryGeneration: Int
+    @Binding var hasLoadedAd: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(hasLoadedAd: $hasLoadedAd)
     }
 
     func makeUIView(context: Context) -> FixedBannerHost {
@@ -75,11 +99,17 @@ private struct BannerContainer: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, BannerViewDelegate {
+        @Binding private var hasLoadedAd: Bool
         weak var host: FixedBannerHost?
         var requested = false
         var generation = 0
         var failed = false
         var retryTask: Task<Void, Never>?
+
+        init(hasLoadedAd: Binding<Bool>) {
+            _hasLoadedAd = hasLoadedAd
+            super.init()
+        }
 
         func loadIfNeeded() {
             guard !requested, let host, host.window != nil,
@@ -118,6 +148,7 @@ private struct BannerContainer: UIViewRepresentable {
         func bannerViewDidReceiveAd(_ bannerView: BannerView) {
             failed = false
             retryTask?.cancel()
+            hasLoadedAd = true
             print("[AdMob] Banner loaded")
         }
 
@@ -126,6 +157,7 @@ private struct BannerContainer: UIViewRepresentable {
             didFailToReceiveAdWithError error: Error
         ) {
             failed = true
+            hasLoadedAd = false
             retryTask?.cancel()
             retryTask = Task { @MainActor [weak self] in
                 do { try await Task.sleep(nanoseconds: 30_000_000_000) }
@@ -149,6 +181,8 @@ private final class FixedBannerHost: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        backgroundColor = .clear
+        banner.backgroundColor = .clear
         #if DEBUG
         banner.adUnitID = "ca-app-pub-3940256099942544/2435281174"
         #else

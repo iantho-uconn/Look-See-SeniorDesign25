@@ -450,21 +450,19 @@
 		56C3FA072EA6CA3100EA6153 /* UI Files */ = {
 			isa = PBXGroup;
 			children = (
-				D03728AD30B5B39C00403364 /* LandmarkLocationPickerView.swift */,
-				3C14A9123051B35800907E77 /* AdBannerView.swift */,
-				D079CAEA305185FD000A1237 /* BusinessAnalyticsView.swift */,
-				D079CA49304A68A3000A1237 /* Historyview.swift */,
-				D079C5EC3038457A000A1237 /* BusinessPositiveVideoCameraView.swift */,
-				D079C5E9303844CE000A1237 /* BusinessNegativeVideoCameraView.swift */,
 				3CF3703D3006BE24005780B3 /* AccountSecurityView.swift */,
+				3C14A9123051B35800907E77 /* AdBannerView.swift */,
 				3CF014A7300A994A009BD61F /* AnimatedBackground_2.swift */,
 				D0B0B12D2FE48EF500C75E25 /* ArchiveView.swift */,
+				D079CAEA305185FD000A1237 /* BusinessAnalyticsView.swift */,
 				3CCEC31330198FCD00981B07 /* BusinessBulkDeleteView.swift */,
 				3CCEC31130198FBD00981B07 /* BusinessBulkPromotionEditor.swift */,
 				3C3D161F2FFCA9B700C8A544 /* BusinessLandmarkDetailView.swift */,
 				3C3D161D2FFCA97200C8A544 /* BusinessLandmarksView.swift */,
 				3C7452BC301187DB0016E21D /* BusinessMediaHistoryNavigationRow.swift */,
 				3C7452B8301187AF0016E21D /* BusinessMediaHistoryView.swift */,
+				D079C5E9303844CE000A1237 /* BusinessNegativeVideoCameraView.swift */,
+				D079C5EC3038457A000A1237 /* BusinessPositiveVideoCameraView.swift */,
 				3C56010E3005BEDB00EB4493 /* BusinessPromotionEditor.swift */,
 				3CB715B32FE5BF2E006ACB74 /* Buttons.swift */,
 				3CF188BC2FE19AA300FED231 /* CapturedNegativePhoto.swift */,
@@ -473,8 +471,9 @@
 				D0E78BE13008FF8D00E5FE00 /* GuestSignUpView.swift */,
 				D0E78BCC3006A63200E5FE00 /* GuidedCaptureOverlay.swift */,
 				562DAAAE2F2A85B20083A71E /* Help.swift */,
-				378CB4A8302BF53D00805E32 /* ReportIssueView.swift */,
+				D079CA49304A68A3000A1237 /* Historyview.swift */,
 				568CE2CC2F5654F6009A8775 /* LandmarkInfo.swift */,
+				D03728AD30B5B39C00403364 /* LandmarkLocationPickerView.swift */,
 				D0B0B12F2FE51DB500C75E25 /* LandmarkMapView.swift */,
 				3C4E57062FE443E70045B2D4 /* LandmarkRecord.swift */,
 				562DAAB22F2A895B0083A71E /* LandmarkScan.swift */,
@@ -492,6 +491,7 @@
 				D0E78BCE3006F92500E5FE00 /* PositiveVideoCameraView.swift */,
 				378CB4C4302C0CD600805E32 /* privacypolicy.swift */,
 				D0B0B1312FE59EF800C75E25 /* QuickUploadView.swift */,
+				378CB4A8302BF53D00805E32 /* ReportIssueView.swift */,
 				56C3FA052EA6CA3100EA6153 /* Settings.swift */,
 				B0DE8C0C2F516FD3008E1512 /* Signup.swift */,
 				56C3FA062EA6CA3100EA6153 /* Splash.swift */,
@@ -1169,7 +1169,7 @@
 				CODE_SIGN_ENTITLEMENTS = LookSeeProto/LookSeeProto.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = MLBT5UQ68X;
 				ENABLE_PREVIEWS = YES;
@@ -1192,7 +1192,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.informationoutpost.LookSeeProto;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1214,7 +1214,7 @@
 				CODE_SIGN_ENTITLEMENTS = LookSeeProto/LookSeeProto.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = MLBT5UQ68X;
 				ENABLE_PREVIEWS = YES;
@@ -1237,7 +1237,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.informationoutpost.LookSeeProto;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";

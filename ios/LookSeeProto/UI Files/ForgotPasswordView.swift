@@ -21,9 +21,12 @@ struct ForgotPasswordView: View {
     @State private var isWorking = false
     @State private var statusMessage: String?
     @State private var isError = false
-    
-    @FocusState private var IsKeyboard: Bool
 
+    @FocusState private var focusedField: Field?
+
+    private enum Field: Hashable {
+        case email, code, newPassword, confirmPassword
+    }
 
     init(initialUsername: String = "") {
         _username = State(initialValue: initialUsername)
@@ -49,7 +52,7 @@ struct ForgotPasswordView: View {
                 } else {
                     Section {
                         TextField("Email address", text: $username)
-                            .focused($IsKeyboard)
+                            .focused($focusedField, equals: .email)
                             .keyboardType(.emailAddress)
                             .textContentType(.username)
                             .textInputAutocapitalization(.never)
@@ -58,16 +61,16 @@ struct ForgotPasswordView: View {
 
                         if awaitingCode {
                             TextField("Verification code", text: $confirmationCode)
-                                .focused($IsKeyboard)
+                                .focused($focusedField, equals: .code)
                                 .keyboardType(.numberPad)
                                 .textContentType(.oneTimeCode)
 
                             SecureField("New password", text: $newPassword)
-                                .focused($IsKeyboard)
+                                .focused($focusedField, equals: .newPassword)
                                 .textContentType(.newPassword)
 
                             SecureField("Confirm new password", text: $confirmedPassword)
-                                .focused($IsKeyboard)
+                                .focused($focusedField, equals: .confirmPassword)
                                 .textContentType(.newPassword)
                         }
                     } header: {
@@ -75,13 +78,15 @@ struct ForgotPasswordView: View {
                     } footer: {
                         Text(
                             awaitingCode
-                                ? "Enter the verification code Cognito sent to your email."
+                                ? "Enter the reset code from your email and choose a new password."
                                 : "We will send a password-reset code to the verified email on your account."
                         )
                     }
+                    .disabled(isWorking)
 
                     Section {
-                        Button(awaitingCode ? "Reset Password" : "Send Reset Code") {
+                        Button {
+                            focusedField = nil
                             Task {
                                 if awaitingCode {
                                     await confirmReset()
@@ -89,26 +94,28 @@ struct ForgotPasswordView: View {
                                     await requestReset()
                                 }
                             }
+                        } label: {
+                            HStack {
+                                Text(awaitingCode ? "Reset Password" : "Send Reset Code")
+                                if isWorking {
+                                    Spacer()
+                                    ProgressView()
+                                        .accessibilityLabel("Working")
+                                }
+                            }
                         }
                         .disabled(!canSubmit || isWorking)
+                    }
 
-                        if awaitingCode {
+                    if awaitingCode {
+                        Section {
                             Button("Send Another Code") {
+                                focusedField = nil
                                 Task {
                                     await requestReset()
                                 }
                             }
                             .disabled(isWorking)
-                        }
-                    }
-                }
-
-                if isWorking {
-                    Section {
-                        HStack {
-                            Spacer()
-                            ProgressView()
-                            Spacer()
                         }
                     }
                 }
@@ -151,6 +158,7 @@ struct ForgotPasswordView: View {
     private var cleanedUsername: String {
         username
             .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
     }
 
     private var canSubmit: Bool {
@@ -171,7 +179,8 @@ struct ForgotPasswordView: View {
 
     @MainActor
     private func requestReset() async {
-        guard !cleanedUsername.isEmpty else {
+        let requestedUsername = cleanedUsername
+        guard !isWorking, !requestedUsername.isEmpty else {
             return
         }
 
@@ -185,13 +194,14 @@ struct ForgotPasswordView: View {
 
         do {
             let result = try await Amplify.Auth.resetPassword(
-                for: cleanedUsername
+                for: requestedUsername
             )
 
             switch result.nextStep {
             case .confirmResetPasswordWithCode:
+                confirmationCode = ""
                 awaitingCode = true
-                statusMessage = "A password-reset code was sent to your verified email."
+                statusMessage = "If your account can receive a reset code, check your email."
 
             case .done:
                 resetCompleted = true
@@ -204,6 +214,10 @@ struct ForgotPasswordView: View {
 
     @MainActor
     private func confirmReset() async {
+        guard !isWorking, awaitingCode, canSubmit else {
+            return
+        }
+
         guard newPassword == confirmedPassword else {
             isError = true
             statusMessage = "The new passwords do not match."

@@ -5,6 +5,9 @@
 
 import SwiftUI
 import CoreLocation
+import GoogleMobileAds
+
+
 
 struct LandmarkScan: View {
     var onTap: () -> Void = {}
@@ -33,7 +36,7 @@ struct LandmarkScan: View {
 
     @State private var isCameraPaused = false
     @State private var isWarmingUp = true
-
+    
     var body: some View {
         GeometryReader { geo in
             let lockedSafeZone = CGRect(
@@ -87,9 +90,7 @@ struct LandmarkScan: View {
                         .transition(.opacity)
                 }
 
-                if isActive,
-                   !infoView.infoView,
-                   zoomIndicatorVisible {
+                if isActive, !infoView.infoView, zoomIndicatorVisible {
                     VStack {
                         Spacer()
 
@@ -107,6 +108,22 @@ struct LandmarkScan: View {
                             .transition(.opacity)
                     }
                     .zIndex(5)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if isActive, !isWarmingUp, !infoView.infoView {
+                    Button("Open Ad Inspector") {
+                        Task { @MainActor in
+                            do {
+                                try await MobileAds.shared.presentAdInspector(from: nil)
+                            } catch {
+                                print("[AdMob] Ad Inspector failed: \(error)")
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .padding(.top, 60)
+                    .padding(.trailing, 16)
                 }
             }
             .animation(

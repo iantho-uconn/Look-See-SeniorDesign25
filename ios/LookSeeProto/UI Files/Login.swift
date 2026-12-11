@@ -8,6 +8,7 @@
 
 import SwiftUI
 import Amplify
+import AWSCognitoAuthPlugin
 
 struct Login: View {
     @ObservedObject var vm: AuthViewModel
@@ -20,10 +21,14 @@ struct Login: View {
     // NEW: State for the temporary password prompt
     @State private var newPasswordInput = ""
     
-    // 🚀 NEW: State variables to catch the unverified email loop
-    @State private var showVerificationAlert = false
+    @State private var showVerificationSheet = false
     @State private var verificationCode = ""
-    
+    @State private var deliveryMessage = ""
+    @State private var verificationError = ""
+    @State private var isSigningIn = false
+    @State private var isVerifying = false
+    @State private var isSendingCode = false
+
     @FocusState private var IsKeyboard: Bool
 
 
@@ -126,20 +131,18 @@ struct Login: View {
                                     Text(vm.errorMessage)
                                         .font(.caption)
                                         .foregroundStyle(.red)
-                                    
-                                    // 🚀 THE FIX: Dynamically detects unverified emails and provides an escape hatch
-                                    if vm.errorMessage.lowercased().contains("verif") {
-                                        Button {
-                                            hideKeyboard()
-                                            showVerificationAlert = true
-                                        } label: {
-                                            Text("Account unverified? Tap here to enter code.")
-                                                .font(.caption.bold())
-                                                .foregroundStyle(Color(red: 0.22, green: 0.49, blue: 1.00))
-                                        }
-                                    }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+
+                            if vm.pendingVerificationEmail == sanitizedUsername, !password.isEmpty {
+                                Button("Enter verification code") {
+                                    hideKeyboard()
+                                    showVerificationSheet = true
+                                }
+                                .font(.caption.bold())
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .disabled(isSigningIn)
                             }
 
                             if vm.isSignedIn {
@@ -151,13 +154,7 @@ struct Login: View {
 
                             Button {
                                 hideKeyboard()
-                                Task {
-                                    _ = await Amplify.Auth.signOut()
-                                    
-                                    await MainActor.run {
-                                        vm.signIn(username: sanitizedUsername, password: password)
-                                    }
-                                }
+                                startSignIn()
                             } label: {
                                 HStack(spacing: 8) {
                                     Text("Sign In")
@@ -172,7 +169,7 @@ struct Login: View {
                                 .background(Color(red: 0.22, green: 0.49, blue: 1.00))
                                 .cornerRadius(14)
                             }
-                            .disabled(sanitizedUsername.isEmpty || password.isEmpty)
+                            .disabled(sanitizedUsername.isEmpty || password.isEmpty || isSigningIn)
                             .opacity(sanitizedUsername.isEmpty || password.isEmpty ? 0.5 : 1)
 
                             HStack(spacing: 12) {
@@ -231,6 +228,7 @@ struct Login: View {
                                 .font(.footnote)
                             }
                         }
+                        .disabled(isSigningIn)
                         .padding(.horizontal, 28)
                         .padding(.bottom, max(geo.safeAreaInsets.bottom + 20, 52))
                     }
@@ -268,65 +266,133 @@ struct Login: View {
             Text("Your account has a temporary password. Please create a new permanent password.")
         }
         
-        // 🚀 THE FIX: The missing link verification popup
-        .alert("Verify Email", isPresented: $showVerificationAlert) {
-            TextField("Verification Code", text: $verificationCode)
-                .focused($IsKeyboard)
-                .keyboardType(.numberPad)
-            
-            Button("Verify") {
-                confirmVerification()
-            }
-            
-            Button("Resend Code") {
-                resendVerificationCode()
-            }
-            
-            Button("Cancel", role: .cancel) {
-                verificationCode = ""
-            }
-        }
-        message: {
-            Text("Enter the 6-digit code sent to \(sanitizedUsername).")
-        }
-    }
-    
-    // MARK: - Escape Hatch Functions
-    
-    private func confirmVerification() {
-        Task {
-            do {
-                let result = try await Amplify.Auth.confirmSignUp(for: sanitizedUsername, confirmationCode: verificationCode)
-                await MainActor.run {
-                    if result.isSignUpComplete {
-                        showVerificationAlert = false
-                        vm.errorMessage = ""
-                        verificationCode = ""
-                        // 🚀 Log them straight in since they already typed their password!
-                        vm.signIn(username: sanitizedUsername, password: password)
-                    } else {
-                        vm.errorMessage = "Verification incomplete. Please try again."
+        .sheet(isPresented: $showVerificationSheet) {
+            if let email = vm.pendingVerificationEmail {
+                NavigationStack {
+                    Form {
+                        Section {
+                            Text("Enter the 6-digit verification code for \(email).")
+                            TextField("Verification code", text: $verificationCode)
+                                .keyboardType(.numberPad)
+                                .textContentType(.oneTimeCode)
+
+                            if !deliveryMessage.isEmpty {
+                                Text(deliveryMessage)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !verificationError.isEmpty {
+                                Text(verificationError)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+
+                        Section {
+                            Button(isVerifying ? "Verifying…" : "Verify Email") {
+                                confirmVerification(email: email)
+                            }
+                            .disabled(isVerifying || isSendingCode || verificationCode.count != 6)
+
+                            Button(isSendingCode ? "Requesting code…" : "Resend Code") {
+                                requestVerificationCode(email: email)
+                            }
+                            .disabled(isVerifying || isSendingCode)
+                        }
+                    }
+                    .navigationTitle("Verify Email")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") {
+                                showVerificationSheet = false
+                                verificationCode = ""
+                            }
+                            .disabled(isSendingCode || isVerifying)
+                        }
                     }
                 }
-            } catch {
-                await MainActor.run {
-                    vm.errorMessage = "Verification failed: \(error.localizedDescription)"
-                }
+                .interactiveDismissDisabled(isSendingCode || isVerifying)
             }
         }
     }
-    
-    private func resendVerificationCode() {
+
+    private func startSignIn() {
+        guard !isSigningIn else { return }
+        let email = sanitizedUsername
+        let submittedPassword = password
+        isSigningIn = true
+        vm.errorMessage = ""
         Task {
+            defer { isSigningIn = false }
+            _ = await Amplify.Auth.signOut()
+            await vm.signInAndLoad(username: email, password: submittedPassword)
+
+            guard vm.pendingVerificationEmail == email, sanitizedUsername == email else { return }
+            verificationCode = ""
+            deliveryMessage = ""
+            showVerificationSheet = true
+            requestVerificationCode(email: email)
+        }
+    }
+
+    private func confirmVerification(email: String) {
+        let code = verificationCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let submittedPassword = password
+        guard !isVerifying, !isSendingCode, code.count == 6 else { return }
+        isVerifying = true
+        verificationError = ""
+        Task {
+            defer { isVerifying = false }
             do {
-                _ = try await Amplify.Auth.resendSignUpCode(for: sanitizedUsername)
-                await MainActor.run {
-                    vm.errorMessage = "A new code was sent! Tap 'Account unverified' to enter it."
+                let result = try await AuthService.shared.confirm(username: email, code: code)
+                guard result.isSignUpComplete else {
+                    verificationError = "Verification incomplete. Please check the code."
+                    return
+                }
+
+                verificationCode = ""
+                showVerificationSheet = false
+                isSigningIn = true
+                await vm.signInAndLoad(username: email, password: submittedPassword)
+                isSigningIn = false
+            } catch let error as AuthError {
+                switch error.underlyingError as? AWSCognitoAuthError {
+                case .codeMismatch?:
+                    verificationError = "That verification code is incorrect. Please try again."
+                case .codeExpired?:
+                    verificationError = "That verification code has expired. Tap Resend Code to get a new one."
+                default:
+                    verificationError = "Unable to verify your account. Please try again."
                 }
             } catch {
-                await MainActor.run {
-                    vm.errorMessage = "Failed to resend code: \(error.localizedDescription)"
+                verificationError = "Unable to verify your account. Please try again."
+            }
+        }
+    }
+
+    private func requestVerificationCode(email: String) {
+        guard !isSendingCode, !isVerifying else { return }
+        isSendingCode = true
+        deliveryMessage = ""
+        verificationError = ""
+        Task {
+            defer { isSendingCode = false }
+            do {
+                let delivery = try await Amplify.Auth.resendSignUpCode(for: email)
+                switch delivery.destination {
+                case .email(let address):
+                    deliveryMessage = address.map { "Code requested. Check your email at \($0)." }
+                        ?? "Code requested. Check your email."
+                case .sms(let number), .phone(let number):
+                    deliveryMessage = number.map { "Code requested. Check your phone at \($0)." }
+                        ?? "Code requested. Check your phone."
+                default:
+                    deliveryMessage = "Code requested. Check for a new message."
                 }
+            } catch let error as AuthError {
+                verificationError = "Couldn’t request a new code. You can enter a code you already received or try again."
+                print("[Account verification] Resend failed: \(error.errorDescription)")
+            } catch {
+                verificationError = "Couldn’t request a new code. You can enter a code you already received or try again."
             }
         }
     }
