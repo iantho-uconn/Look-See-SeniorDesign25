@@ -16,6 +16,7 @@ import boto3
 import stripe
 import trial_ledger
 import device_check
+import text_moderation
 from billing_core import (
     APIError, BASE_GROUP, BILLING_NAME, PLANS, USERS_NAME, aggregate, billing, encode,
     get_record, get_user, integer, now, object_id, reconcile, records, result,
@@ -161,6 +162,10 @@ def profile_action(uid, token, body, email):
         fields = {k: str(body.get(k, "")) for k in names}
         if any(len(v) > 10000 for v in fields.values()):
             raise APIError(400, "Profile field too long")
+        text_moderation.check_or_raise(
+            {"store name": fields["storeName"], "store bio": fields["storeBio"], "store address": fields["storeAddress"]},
+            APIError, 400,
+        )
         update_user(uid, token, fields)
         return {"success": True, "logoUrl": fields["storeLogoUrl"]}
     if kind == "update_user_identity":
@@ -171,6 +176,7 @@ def profile_action(uid, token, body, email):
         if desired:
             if len(desired) > 64:
                 raise APIError(400, "Username too long")
+            text_moderation.check_or_raise({"username": desired}, APIError, 400)
             fields["username"] = desired
         if image_url:
             fields["profileImageUrl"] = image_url
@@ -256,7 +262,9 @@ def begin_purchase(uid, token, email, body):
                 or any(e.get("accessUntil", 0) for e in records(uid, "ENT#"))
                 or trial_ledger.any_email_used(candidate_emails)):
                 raise APIError(403, "Free trial already used or unavailable")
-            if dc_token:
+            is_stripe_test = os.environ.get("STRIPE_SECRET_KEY", "").startswith("sk_test_")
+            skip_device_check = is_stripe_test and os.environ.get("SKIP_DEVICECHECK", "false").strip().lower() == "true"
+            if dc_token and not skip_device_check:
                 dc_used, dc_host = device_check.check_trial_used(dc_token)
                 if dc_used:
                     raise APIError(403, "This device has already been used for a LookSee free trial.")
@@ -479,7 +487,8 @@ def _preflight(event):
     kind = body.get("purchaseType", "yearly_subscription")
     allowed = {"yearly_subscription", "token_pack", "register_device", "init_user",
                "init_image_upload", "update_user_identity", "update_profile",
-               "cancel_pending_checkout", "check_order", "confirm_success", "cancel_subscription"}
+               "cancel_pending_checkout", "check_order", "confirm_success", "cancel_subscription",
+               "billing_history"}
     if not isinstance(kind, str) or kind not in allowed:
         raise APIError(400, "Unsupported purchase type")
     if kind in {"yearly_subscription", "token_pack"}:
@@ -525,6 +534,9 @@ def lambda_handler(event, context):
         if isinstance(event, dict) and (event.get("httpMethod") or (http.get("method") if isinstance(http, dict) else None)) == "OPTIONS":
             return result(200, {"ok": True})
         body, uid, kind = _preflight(event)
+        if kind == "billing_history":
+            import billing_history
+            return result(200, billing_history.get_billing_history(uid, stripe, get_user, records, integer))
         # Pure reads before acquiring the billing lock. Legacy accounts are not
         # migrated automatically by checkout; no expiry or deletion-date writes.
         if kind in {"yearly_subscription", "token_pack", "check_order", "confirm_success", "cancel_pending_checkout", "cancel_subscription"}:

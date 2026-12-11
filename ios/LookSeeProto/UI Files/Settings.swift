@@ -226,6 +226,11 @@ struct Settings: View {
                             }
                             
                             Divider().padding(.leading, 68)
+                            NavigationLink { TransactionHistoryView().environmentObject(vm) } label: {
+                                settingsRow(icon: "receipt.fill", iconBg: .green, title: "Transaction History", subtitle: "View payments, plans, and receipts.", showDivider: true)
+                            }
+                            .buttonStyle(.plain)
+
                             NavigationLink { AccountSecurityView().environmentObject(vm) } label: {
                                 settingsRow(icon: "person.badge.key.fill", iconBg: .gray, title: "Account & Security", subtitle: "Change your email or password.", showDivider: false)
                             }
@@ -283,6 +288,27 @@ struct Settings: View {
                                     )
                                 }
                             }
+
+                            NavigationLink {
+                                TransactionHistoryView().environmentObject(vm)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "doc.text.magnifyingglass")
+                                        .font(.system(size: 14, weight: .semibold))
+                                    Text("View Billing & Receipts")
+                                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .foregroundStyle(primaryColor)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .background(primaryColor.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                         }
                         .padding(20).background(Color(uiColor: .secondarySystemGroupedBackground)).clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .shadow(color: .black.opacity(0.03), radius: 8, x: 0, y: 2).padding(.horizontal)
@@ -1564,5 +1590,728 @@ private struct SubscriptionCancellationScreen: View {
             Text(title).font(.subheadline.bold())
             Text(Date(timeIntervalSince1970: timestamp), format: .dateTime.month(.wide).day().year().hour().minute())
         }
+    }
+}
+
+
+// MARK: - Transaction History
+
+private struct BillingHistoryResponse: Decodable {
+    let transactions: [BillingTransaction]
+    let summary: BillingHistorySummary?
+    let partialWarning: String?
+}
+
+private struct BillingHistorySummary: Decodable {
+    let totalSpentCents: Int
+    let transactionCount: Int
+    let currency: String
+    let activePlanYears: Int
+    let activePlanCents: Int
+    let subscriptionExpiresAt: Int
+    let cancelAtPeriodEnd: Bool
+    let isFreeTrial: Bool
+    let tokenBalance: Int
+}
+
+private struct BillingTransaction: Decodable, Identifiable {
+    let id: String
+    let referenceId: String
+    let title: String
+    let subtitle: String
+    let category: String
+    let status: String
+    let amountCents: Int
+    let amountRefundedCents: Int
+    let currency: String
+    let createdAt: Int
+    let paymentMethod: String
+    let tokens: Int
+    let receiptUrl: String
+}
+
+struct TransactionHistoryView: View {
+    @EnvironmentObject var vm: AuthViewModel
+    @Environment(\.openURL) private var openURL
+
+    private enum Filter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case plans = "Plans"
+        case tokens = "Tokens"
+        var id: String { rawValue }
+    }
+
+    @State private var transactions: [BillingTransaction] = []
+    @State private var summary: BillingHistorySummary?
+    @State private var partialWarning: String?
+    @State private var selectedFilter: Filter = .all
+    @State private var selectedReceipt: BillingTransaction?
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+
+    private let primaryColor = Color(red: 0.22, green: 0.49, blue: 1.00)
+
+    private var filteredTransactions: [BillingTransaction] {
+        switch selectedFilter {
+        case .all:
+            return transactions
+        case .plans:
+            return transactions.filter { $0.category == "subscription" || $0.category == "trial" }
+        case .tokens:
+            return transactions.filter { $0.category == "token_pack" }
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                if let summary {
+                    summaryCard(summary)
+                }
+
+                if let partialWarning, !partialWarning.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(.orange)
+                        Text(partialWarning)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(12)
+                    .background(Color.orange.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(.horizontal)
+                }
+
+                Picker("Filter", selection: $selectedFilter) {
+                    ForEach(Filter.allCases) { filter in
+                        Text(filter.rawValue).tag(filter)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+
+                if isLoading && transactions.isEmpty {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("Loading transaction history...")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 48)
+                } else if let errorMessage, transactions.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 36))
+                            .foregroundStyle(.orange)
+                        Text("Could Not Load Transactions")
+                            .font(.headline)
+                        Text(errorMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        Button("Try Again") {
+                            Task { await loadHistory() }
+                        }
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .background(primaryColor)
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 44)
+                } else if filteredTransactions.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "receipt")
+                            .font(.system(size: 38))
+                            .foregroundStyle(.secondary)
+                        Text(selectedFilter == .all ? "No Transactions Yet" : "No Matching Transactions")
+                            .font(.headline)
+                        Text(
+                            selectedFilter == .all
+                            ? "Your subscription plans, token purchases, and receipts will appear here."
+                            : "Try switching to All to see your complete billing history."
+                        )
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 48)
+                } else {
+                    VStack(spacing: 12) {
+                        ForEach(filteredTransactions) { txn in
+                            transactionCard(txn)
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
+            .padding(.vertical, 16)
+        }
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .navigationTitle("Transaction History")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable {
+            await loadHistory()
+        }
+        .task {
+            await loadHistory()
+        }
+        .sheet(item: $selectedReceipt) { txn in
+            TransactionReceiptSheet(transaction: txn, userEmail: vm.userEmail)
+        }
+    }
+
+    private func summaryCard(_ s: BillingHistorySummary) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("TOTAL SPENT")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                    Text(formatCurrency(cents: s.totalSpentCents, currency: s.currency))
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .foregroundStyle(.primary)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text("TRANSACTIONS")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                    Text("\(s.transactionCount)")
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .foregroundStyle(primaryColor)
+                }
+            }
+
+            if s.subscriptionExpiresAt > 0 || s.tokenBalance > 0 {
+                Divider()
+                HStack {
+                    if s.subscriptionExpiresAt > 0 {
+                        let expDate = Date(timeIntervalSince1970: TimeInterval(s.subscriptionExpiresAt))
+                        Label(
+                            s.cancelAtPeriodEnd
+                            ? "Ends \(expDate.formatted(date: .abbreviated, time: .omitted))"
+                            : "Access through \(expDate.formatted(date: .abbreviated, time: .omitted))",
+                            systemImage: "calendar"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Label("\(s.tokenBalance) tokens", systemImage: "circle.hexagongrid.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                }
+            }
+        }
+        .padding(18)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: .black.opacity(0.03), radius: 8, x: 0, y: 2)
+        .padding(.horizontal)
+    }
+
+    private func transactionCard(_ txn: BillingTransaction) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(iconColor(for: txn).opacity(0.14))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: iconName(for: txn))
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(iconColor(for: txn))
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(txn.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+
+                    if txn.createdAt > 0 {
+                        Text(formatDate(txn.createdAt))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if !txn.subtitle.isEmpty {
+                        Text(txn.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                VStack(alignment: .trailing, spacing: 6) {
+                    Text(displayAmount(for: txn))
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .foregroundStyle(txn.status == "refunded" ? .secondary : .primary)
+                        .strikethrough(txn.status == "refunded")
+
+                    statusBadge(for: txn.status)
+                }
+            }
+            .padding(16)
+
+            Divider()
+                .padding(.horizontal, 16)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                selectedReceipt = txn
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.text.fill")
+                        .font(.caption.weight(.semibold))
+                    Text("View Receipt")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .foregroundStyle(primaryColor)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.03), radius: 6, x: 0, y: 2)
+    }
+
+    private func iconName(for txn: BillingTransaction) -> String {
+        switch txn.category {
+        case "token_pack": return "circle.hexagongrid.fill"
+        case "trial": return "sparkles"
+        case "subscription": return "crown.fill"
+        default: return "creditcard.fill"
+        }
+    }
+
+    private func iconColor(for txn: BillingTransaction) -> Color {
+        switch txn.category {
+        case "token_pack": return .orange
+        case "trial": return .purple
+        case "subscription": return primaryColor
+        default: return .gray
+        }
+    }
+
+    private func statusBadge(for status: String) -> some View {
+        let (label, color): (String, Color) = {
+            switch status.lowercased() {
+            case "paid": return ("Paid", .green)
+            case "trial": return ("Free Trial", .purple)
+            case "refunded": return ("Refunded", .orange)
+            case "partially_refunded": return ("Partial Refund", .orange)
+            case "pending": return ("Pending", .yellow)
+            case "failed": return ("Failed", .red)
+            default: return (status.capitalized, .secondary)
+            }
+        }()
+
+        return Text(label)
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.14))
+            .clipShape(Capsule())
+    }
+
+    private func displayAmount(for txn: BillingTransaction) -> String {
+        if txn.status == "trial" && txn.amountCents == 0 {
+            return "$0.00"
+        }
+        if txn.amountCents == 0 && txn.tokens > 0 {
+            return "+\(txn.tokens) tok"
+        }
+        return formatCurrency(cents: txn.amountCents, currency: txn.currency)
+    }
+
+    private func formatCurrency(cents: Int, currency: String) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencyCode = currency.isEmpty ? "USD" : currency.uppercased()
+        let amount = Double(cents) / 100.0
+        return formatter.string(from: NSNumber(value: amount)) ?? String(format: "$%.2f", amount)
+    }
+
+    private func formatDate(_ epochSeconds: Int) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(epochSeconds))
+        return date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private func loadHistory() async {
+        await MainActor.run {
+            isLoading = true
+            errorMessage = nil
+        }
+
+        guard let url = URL(string: "https://d11vl3v9w133rh.cloudfront.net/checkout") else {
+            await MainActor.run {
+                errorMessage = "Invalid billing endpoint."
+                isLoading = false
+            }
+            return
+        }
+
+        let idToken = await vm.fetchIdToken()
+        guard !idToken.isEmpty else {
+            await MainActor.run {
+                errorMessage = "Please sign in again to view your transactions."
+                isLoading = false
+            }
+            return
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
+
+        var payload: [String: Any] = ["purchaseType": "billing_history"]
+        if !vm.userId.isEmpty {
+            payload["userId"] = vm.userId
+        }
+
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw URLError(.badServerResponse)
+            }
+            guard (200...299).contains(http.statusCode) else {
+                let serverMsg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+                throw NSError(
+                    domain: "TransactionHistory",
+                    code: http.statusCode,
+                    userInfo: [NSLocalizedDescriptionKey: serverMsg ?? "Server returned status \(http.statusCode)."]
+                )
+            }
+            let decoded = try JSONDecoder().decode(BillingHistoryResponse.self, from: data)
+            await MainActor.run {
+                self.transactions = decoded.transactions
+                self.summary = decoded.summary
+                self.partialWarning = decoded.partialWarning
+                self.isLoading = false
+            }
+        } catch {
+            await MainActor.run {
+                self.errorMessage = error.localizedDescription
+                self.isLoading = false
+            }
+        }
+    }
+}
+
+
+private struct TransactionReceiptSheet: View {
+    let transaction: BillingTransaction
+    let userEmail: String
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var copiedReference = false
+
+    private let primaryColor = Color(red: 0.22, green: 0.49, blue: 1.00)
+    private let supportEmail = "looksee.support@informationoutpost.com"
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    // Header Summary
+                    VStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(accentColor.opacity(0.15))
+                                .frame(width: 56, height: 56)
+                            Image(systemName: iconName)
+                                .font(.system(size: 26, weight: .semibold))
+                                .foregroundStyle(accentColor)
+                        }
+
+                        VStack(spacing: 4) {
+                            Text("Information Outpost, LLC")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .textCase(.uppercase)
+                            Text(transaction.title)
+                                .font(.system(size: 19, weight: .bold, design: .rounded))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.center)
+                        }
+
+                        Text(formattedAmount)
+                            .font(.system(size: 36, weight: .bold, design: .rounded))
+                            .foregroundStyle(transaction.status == "refunded" ? .secondary : .primary)
+                            .strikethrough(transaction.status == "refunded")
+
+                        Text(statusMeta.label)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(statusMeta.color)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(statusMeta.color.opacity(0.15))
+                            .clipShape(Capsule())
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(22)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+                    // Structured Details
+                    VStack(spacing: 0) {
+                        receiptRow(label: "Item", value: transaction.title)
+
+                        if transaction.createdAt > 0 {
+                            Divider().padding(.leading, 16)
+                            receiptRow(label: "Date", value: formattedDateOnly)
+                            Divider().padding(.leading, 16)
+                            receiptRow(label: "Time", value: formattedTimeOnly)
+                        }
+
+                        Divider().padding(.leading, 16)
+                        receiptRow(
+                            label: "Payment Method",
+                            value: transaction.paymentMethod.isEmpty ? "Card on file" : transaction.paymentMethod
+                        )
+
+                        if transaction.tokens > 0 {
+                            Divider().padding(.leading, 16)
+                            receiptRow(label: "Tokens Included", value: "+\(transaction.tokens)")
+                        }
+
+                        if transaction.amountRefundedCents > 0 {
+                            Divider().padding(.leading, 16)
+                            receiptRow(
+                                label: "Refunded",
+                                value: formatCurrency(cents: transaction.amountRefundedCents, currency: transaction.currency)
+                            )
+                        }
+
+                        if !userEmail.isEmpty {
+                            Divider().padding(.leading, 16)
+                            receiptRow(label: "Account", value: userEmail)
+                        }
+
+                        if !transaction.referenceId.isEmpty {
+                            Divider().padding(.leading, 16)
+                            HStack(alignment: .center, spacing: 12) {
+                                Text("Reference ID")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 12)
+                                Button {
+                                    UIPasteboard.general.string = transaction.referenceId
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    copiedReference = true
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                                        copiedReference = false
+                                    }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Text(shortReferenceId)
+                                            .font(.subheadline.monospaced())
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Image(systemName: copiedReference ? "checkmark.circle.fill" : "doc.on.doc")
+                                            .font(.caption)
+                                            .foregroundStyle(copiedReference ? .green : primaryColor)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                        }
+                    }
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+                    // Actions
+                    VStack(spacing: 10) {
+                        ShareLink(item: shareSummary) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 15, weight: .semibold))
+                                Text("Share Receipt")
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(primaryColor)
+                            .foregroundStyle(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+
+                        if let stripeURL = URL(string: transaction.receiptUrl), !transaction.receiptUrl.isEmpty {
+                            Button {
+                                openURL(stripeURL)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.up.right.square")
+                                        .font(.footnote.weight(.semibold))
+                                    Text("Open Official Stripe Receipt")
+                                        .font(.footnote.weight(.semibold))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Color(uiColor: .secondarySystemGroupedBackground))
+                                .foregroundStyle(primaryColor)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    // Support Footer
+                    VStack(spacing: 6) {
+                        Text("Questions about this receipt?")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Button {
+                            let subject = "LookSee Receipt Inquiry (\(transaction.referenceId))"
+                                .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "LookSee%20Receipt%20Inquiry"
+                            if let mailURL = URL(string: "mailto:\(supportEmail)?subject=\(subject)") {
+                                openURL(mailURL)
+                            }
+                        } label: {
+                            Text(supportEmail)
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(primaryColor)
+                        }
+                        .buttonStyle(.plain)
+
+                        Text("Payments securely processed by Stripe.")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 2)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                }
+                .padding(16)
+            }
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle("Receipt")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                        .font(.system(size: 16, weight: .semibold))
+                }
+            }
+        }
+    }
+
+    private func receiptRow(label: String, value: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+            Text(value)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.trailing)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+    }
+
+    private var iconName: String {
+        switch transaction.category {
+        case "token_pack": return "circle.hexagongrid.fill"
+        case "trial": return "sparkles"
+        case "subscription": return "crown.fill"
+        default: return "creditcard.fill"
+        }
+    }
+
+    private var accentColor: Color {
+        switch transaction.category {
+        case "token_pack": return .orange
+        case "trial": return .purple
+        case "subscription": return primaryColor
+        default: return .gray
+        }
+    }
+
+    private var statusMeta: (label: String, color: Color) {
+        switch transaction.status.lowercased() {
+        case "paid": return ("Paid", .green)
+        case "trial": return ("Free Trial", .purple)
+        case "refunded": return ("Refunded", .orange)
+        case "partially_refunded": return ("Partial Refund", .orange)
+        case "pending": return ("Pending", .yellow)
+        case "failed": return ("Failed", .red)
+        default: return (transaction.status.capitalized, .secondary)
+        }
+    }
+
+    private var formattedAmount: String {
+        if transaction.status == "trial" && transaction.amountCents == 0 {
+            return "$0.00"
+        }
+        return formatCurrency(cents: transaction.amountCents, currency: transaction.currency)
+    }
+
+    private var formattedDateOnly: String {
+        let date = Date(timeIntervalSince1970: TimeInterval(transaction.createdAt))
+        return date.formatted(date: .long, time: .omitted)
+    }
+
+    private var formattedTimeOnly: String {
+        let date = Date(timeIntervalSince1970: TimeInterval(transaction.createdAt))
+        return date.formatted(date: .omitted, time: .shortened)
+    }
+
+    private var shortReferenceId: String {
+        let ref = transaction.referenceId
+        if ref.count <= 18 { return ref }
+        return "\(ref.prefix(10))...\(ref.suffix(6))"
+    }
+
+    private var shareSummary: String {
+        var lines = [
+            "LookSee Receipt — Information Outpost, LLC",
+            "Item: \(transaction.title)",
+            "Amount: \(formattedAmount) (\(statusMeta.label))",
+        ]
+        if transaction.createdAt > 0 {
+            lines.append("Date: \(formattedDateOnly) at \(formattedTimeOnly)")
+        }
+        if !transaction.paymentMethod.isEmpty {
+            lines.append("Payment Method: \(transaction.paymentMethod)")
+        }
+        if !transaction.referenceId.isEmpty {
+            lines.append("Reference ID: \(transaction.referenceId)")
+        }
+        lines.append("Support: \(supportEmail)")
+        return lines.joined(separator: "\n")
+    }
+
+    private func formatCurrency(cents: Int, currency: String) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencyCode = currency.isEmpty ? "USD" : currency.uppercased()
+        let amount = Double(cents) / 100.0
+        return formatter.string(from: NSNumber(value: amount)) ?? String(format: "$%.2f", amount)
     }
 }
