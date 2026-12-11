@@ -32,9 +32,11 @@ final class SuppressionCache: @unchecked Sendable {
     private let displayNamesDefaultsKey = "looksee_landmark_display_names"
     private let coordinatesDefaultsKey = "looksee_landmark_coordinates"
 
+    private let localModificationTTL: TimeInterval = 15.0
+
     private var inactiveIds: Set<String>
     private var hiddenMapIds: Set<String>
-    private var locallyModifiedIds: Set<String>
+    private var locallyModifiedAt: [String: TimeInterval]
     private var processingStates: [String: PendingMediaProcessingState]
     private var displayNames: [String: String]
     private var coordinates: [String: CachedCoordinate]
@@ -42,10 +44,10 @@ final class SuppressionCache: @unchecked Sendable {
     private init() {
         let savedInactive = UserDefaults.standard.stringArray(forKey: inactiveDefaultsKey) ?? []
         let savedHidden = UserDefaults.standard.stringArray(forKey: hiddenMapDefaultsKey) ?? []
-        let savedModified = UserDefaults.standard.stringArray(forKey: modifiedDefaultsKey) ?? []
+        UserDefaults.standard.removeObject(forKey: modifiedDefaultsKey)
         self.inactiveIds = Set(savedInactive)
         self.hiddenMapIds = Set(savedHidden)
-        self.locallyModifiedIds = Set(savedModified)
+        self.locallyModifiedAt = [:]
         self.displayNames = UserDefaults.standard.dictionary(forKey: displayNamesDefaultsKey) as? [String: String] ?? [:]
 
         if let data = UserDefaults.standard.data(forKey: processingDefaultsKey),
@@ -84,7 +86,28 @@ final class SuppressionCache: @unchecked Sendable {
         guard !trimmed.isEmpty else { return false }
         lock.lock()
         defer { lock.unlock() }
-        return locallyModifiedIds.contains(trimmed)
+        guard let modifiedAt = locallyModifiedAt[trimmed] else { return false }
+        if Date().timeIntervalSince1970 - modifiedAt >= localModificationTTL {
+            locallyModifiedAt.removeValue(forKey: trimmed)
+            return false
+        }
+        return true
+    }
+
+    func markLocallyModified(_ id: String) {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        locallyModifiedAt[trimmed] = Date().timeIntervalSince1970
+        lock.unlock()
+    }
+
+    func clearLocallyModified(_ id: String) {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        locallyModifiedAt.removeValue(forKey: trimmed)
+        lock.unlock()
     }
 
     func displayName(for id: String) -> String? {
@@ -203,17 +226,17 @@ final class SuppressionCache: @unchecked Sendable {
         }
     }
 
-    func update(inactive: Set<String>, hidden: Set<String>, modified: Set<String>) {
+    func update(inactive: Set<String>, hidden: Set<String>) {
         lock.lock()
         self.inactiveIds = inactive
         self.hiddenMapIds = hidden
-        self.locallyModifiedIds = modified
+        let now = Date().timeIntervalSince1970
+        self.locallyModifiedAt = self.locallyModifiedAt.filter { now - $0.value < localModificationTTL }
         lock.unlock()
 
         DispatchQueue.global(qos: .background).async {
             UserDefaults.standard.set(Array(inactive), forKey: self.inactiveDefaultsKey)
             UserDefaults.standard.set(Array(hidden), forKey: self.hiddenMapDefaultsKey)
-            UserDefaults.standard.set(Array(modified), forKey: self.modifiedDefaultsKey)
         }
     }
 
@@ -242,9 +265,7 @@ final class SuppressionCache: @unchecked Sendable {
     }
 
     func getInitialModified() -> Set<String> {
-        lock.lock()
-        defer { lock.unlock() }
-        return locallyModifiedIds
+        return []
     }
 
     func getInitialProcessingStates() -> [String: PendingMediaProcessingState] {
@@ -330,7 +351,6 @@ final class VariableContainer: ObservableObject {
     @Published var inactiveLandmarkIds: Set<String> = []
     @Published var hiddenMapLandmarkIds: Set<String> = []
     @Published var processingNewDataById: [String: PendingMediaProcessingState] = [:]
-    private var locallyModifiedIds: Set<String> = []
 
     private let postUploadProcessingTimeout: TimeInterval = 240
     private let maxOverallProcessingTimeout: TimeInterval = 900
@@ -338,7 +358,6 @@ final class VariableContainer: ObservableObject {
     private init() {
         self.inactiveLandmarkIds = SuppressionCache.shared.getInitialInactive()
         self.hiddenMapLandmarkIds = SuppressionCache.shared.getInitialHidden()
-        self.locallyModifiedIds = SuppressionCache.shared.getInitialModified()
         self.processingNewDataById = SuppressionCache.shared.getInitialProcessingStates()
         resetLandmarkDisplay()
     }
@@ -350,8 +369,7 @@ final class VariableContainer: ObservableObject {
     private func persistSuppressionSets() {
         SuppressionCache.shared.update(
             inactive: inactiveLandmarkIds,
-            hidden: hiddenMapLandmarkIds,
-            modified: locallyModifiedIds
+            hidden: hiddenMapLandmarkIds
         )
     }
 
@@ -545,7 +563,6 @@ final class VariableContainer: ObservableObject {
     private func syncSuppressionSetsFromNearby() {
         var updatedInactive = inactiveLandmarkIds
         var updatedHidden = hiddenMapLandmarkIds
-        var updatedModified = locallyModifiedIds
         var nameUpdates: [String: String] = [:]
         var coordUpdates: [String: CachedCoordinate] = [:]
 
@@ -556,26 +573,29 @@ final class VariableContainer: ObservableObject {
             nameUpdates[id] = item.effectiveDisplayName
             coordUpdates[id] = CachedCoordinate(latitude: item.latitude, longitude: item.longitude)
 
-            if updatedModified.contains(id) {
+            let serverIsActive = item.isActive ?? true
+            let serverIsVisible = serverIsActive && (item.isVisibleOnMap ?? true)
+
+            if SuppressionCache.shared.isLocallyModified(id) {
                 let localIsActive = !updatedInactive.contains(id)
                 let localIsVisible = !updatedHidden.contains(id)
-                if item.isActive == localIsActive && item.isVisibleOnMap == localIsVisible {
-                    updatedModified.remove(id)
+                if serverIsActive == localIsActive && serverIsVisible == localIsVisible {
+                    SuppressionCache.shared.clearLocallyModified(id)
                 } else {
                     continue
                 }
             }
 
-            if item.isActive == false {
-                updatedInactive.insert(id)
-            } else if item.isActive == true {
+            if serverIsActive {
                 updatedInactive.remove(id)
+            } else {
+                updatedInactive.insert(id)
             }
 
-            if item.isVisibleOnMap == false {
-                updatedHidden.insert(id)
-            } else if item.isVisibleOnMap == true {
+            if serverIsVisible {
                 updatedHidden.remove(id)
+            } else {
+                updatedHidden.insert(id)
             }
         }
 
@@ -583,15 +603,23 @@ final class VariableContainer: ObservableObject {
         SuppressionCache.shared.mergeCoordinates(coordUpdates)
         inactiveLandmarkIds = updatedInactive
         hiddenMapLandmarkIds = updatedHidden
-        locallyModifiedIds = updatedModified
         persistSuppressionSets()
     }
 
-    func setLandmarkState(landmarkId: String, isActive: Bool, isVisibleOnMap: Bool) {
+    func setLandmarkState(
+        landmarkId: String,
+        isActive: Bool,
+        isVisibleOnMap: Bool,
+        markLocallyModified: Bool = true
+    ) {
         let id = landmarkId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty else { return }
 
-        locallyModifiedIds.insert(id)
+        if markLocallyModified {
+            SuppressionCache.shared.markLocallyModified(id)
+        } else {
+            SuppressionCache.shared.clearLocallyModified(id)
+        }
 
         if isActive {
             inactiveLandmarkIds.remove(id)

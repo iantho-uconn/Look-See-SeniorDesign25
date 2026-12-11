@@ -449,7 +449,7 @@ struct BusinessLandmarksView: View {
             if container.isLocallyModified(landmark.landmarkId) {
                 return !isLocallyInactive
             }
-            return (landmark.isActive ?? true) && !isLocallyInactive
+            return landmark.isActive ?? true
         }()
         let processingNewData = isProcessingNewData(landmark)
 

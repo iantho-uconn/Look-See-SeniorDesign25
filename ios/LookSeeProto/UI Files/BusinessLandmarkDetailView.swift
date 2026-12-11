@@ -138,8 +138,8 @@ struct BusinessLandmarkDetailView: View {
             initialActive = !cachedInactive
             initialVisibleOnMap = initialActive && !cachedHidden
         } else {
-            initialActive = (landmark.isActive ?? true) && !cachedInactive
-            initialVisibleOnMap = initialActive && (landmark.isVisibleOnMap ?? true) && !cachedHidden
+            initialActive = landmark.isActive ?? true
+            initialVisibleOnMap = initialActive && (landmark.isVisibleOnMap ?? true)
         }
 
         _currentLandmark = State(initialValue: landmark)
@@ -415,33 +415,50 @@ struct BusinessLandmarkDetailView: View {
                                 }
                             )
                         ) {
-                            Label(
-                                displayedIsActive ? "Active Landmark" : "Inactive Landmark",
-                                systemImage: displayedIsActive ? "checkmark.circle.fill" : "pause.circle.fill"
-                            )
-                            .foregroundStyle(displayedIsActive ? .green : .secondary)
-                            .font(.system(size: 16, weight: .semibold))
+                            HStack(spacing: 12) {
+                                Image(systemName: displayedIsActive ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                    .font(.system(size: 20))
+                                    .foregroundStyle(displayedIsActive ? .green : .red)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Active Landmark")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(displayedIsActive ? "Active · Scannable in AR" : "Inactive · Paused on AR & Map")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(displayedIsActive ? .green : .red)
+                                }
+                            }
                         }
+                        .toggleStyle(RedGreenToggleStyle())
                         .padding(16)
 
                         Divider().padding(.leading, 50)
 
+                        let mapIsVisible = displayedIsActive && displayedIsVisibleOnMap
                         Toggle(
                             isOn: Binding(
-                                get: { displayedIsActive && displayedIsVisibleOnMap },
+                                get: { mapIsVisible },
                                 set: { newValue in
                                     displayedIsVisibleOnMap = newValue
                                     scheduleManagementUpdate()
                                 }
                             )
                         ) {
-                            Label(
-                                (displayedIsActive && displayedIsVisibleOnMap) ? "Visible on Map" : "Hidden on Map",
-                                systemImage: (displayedIsActive && displayedIsVisibleOnMap) ? "map.fill" : "eye.slash.fill"
-                            )
-                            .foregroundStyle((displayedIsActive && displayedIsVisibleOnMap) ? primaryColor : .secondary)
-                            .font(.system(size: 16, weight: .semibold))
+                            HStack(spacing: 12) {
+                                Image(systemName: mapIsVisible ? "map.fill" : "eye.slash.fill")
+                                    .font(.system(size: 20))
+                                    .foregroundStyle(mapIsVisible ? .green : .red)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Map Visibility")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(mapIsVisible ? "Visible on Map" : "Hidden from Map")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(mapIsVisible ? .green : .red)
+                                }
+                            }
                         }
+                        .toggleStyle(RedGreenToggleStyle())
                         .disabled(!displayedIsActive)
                         .opacity(displayedIsActive ? 1 : 0.5)
                         .padding(16)
@@ -1564,8 +1581,10 @@ struct BusinessLandmarkDetailView: View {
                         VariableContainer.shared.setLandmarkState(
                             landmarkId: landmark.landmarkId,
                             isActive: displayedIsActive,
-                            isVisibleOnMap: displayedIsActive && displayedIsVisibleOnMap
+                            isVisibleOnMap: displayedIsActive && displayedIsVisibleOnMap,
+                            markLocallyModified: false
                         )
+                        NotificationCenter.default.post(name: Notification.Name("RefreshBusinessLandmarks"), object: nil)
                     }
 
                     onLandmarkUpdated(updatedLandmark)
@@ -1995,9 +2014,11 @@ struct BusinessLandmarkDetailView: View {
             VariableContainer.shared.setLandmarkState(
                 landmarkId: landmark.landmarkId,
                 isActive: displayedIsActive,
-                isVisibleOnMap: displayedIsVisibleOnMap
+                isVisibleOnMap: displayedIsVisibleOnMap,
+                markLocallyModified: false
             )
             onLandmarkUpdated(updatedLandmark)
+            NotificationCenter.default.post(name: Notification.Name("RefreshBusinessLandmarks"), object: nil)
             isSavingManagement = false
         } catch {
             managementErrorMessage = sanitizedErrorMessage(error)
@@ -2527,6 +2548,35 @@ private enum MediaSelectionError: LocalizedError {
             return "Could not verify the selected video's duration."
         case .videoExceedsMaximumDuration(let actualDuration, let allowedDuration):
             return "Gallery videos must be \(Int(allowedDuration)) seconds or shorter. This video is approximately \(Int(ceil(actualDuration))) seconds."
+        }
+    }
+}
+
+private struct RedGreenToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 12) {
+            configuration.label
+            Spacer(minLength: 8)
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                    configuration.isOn.toggle()
+                }
+            } label: {
+                ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                    Capsule()
+                        .fill(configuration.isOn ? Color.green : Color.red)
+                        .frame(width: 51, height: 31)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 27, height: 27)
+                        .shadow(color: .black.opacity(0.18), radius: 2, x: 0, y: 1)
+                        .padding(2)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(configuration.isOn ? "On" : "Off")
         }
     }
 }
