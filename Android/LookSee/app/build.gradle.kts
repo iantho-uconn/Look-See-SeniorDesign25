@@ -4,6 +4,7 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    id("com.google.gms.google-services")
 }
 
 val localProperties = Properties().apply {
@@ -20,7 +21,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "looksee.angelll.com"
+        applicationId = "com.informationoutpost.looksee"
         minSdk = 26
         targetSdk = 37
         versionCode = 1
@@ -115,10 +116,14 @@ dependencies {
     // ML Kit Text Recognition for Camera Scanner
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
 
-    // Security
+    // Security & Play Integrity (Android App Attest)
     implementation("com.google.android.play:integrity:1.6.0")
     implementation("androidx.security:security-crypto-ktx:1.1.0")
     implementation("androidx.localbroadcastmanager:localbroadcastmanager:1.1.0")
+
+    // Firebase Cloud Messaging (Android Push Notifications)
+    implementation(platform("com.google.firebase:firebase-bom:35.1.0"))
+    implementation("com.google.firebase:firebase-messaging")
 
     // 🚀 FIXED: Both dependencies are perfectly synced to TensorFlow 2.16.1.
     implementation("org.tensorflow:tensorflow-lite:2.16.1")

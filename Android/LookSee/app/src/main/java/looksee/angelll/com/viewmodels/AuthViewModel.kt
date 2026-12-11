@@ -17,15 +17,16 @@ import com.amplifyframework.kotlin.core.Amplify
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
-import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import looksee.angelll.com.models.AppAttestService
 import looksee.angelll.com.models.UploadHelper
 import looksee.angelll.com.models.normalizeLookSeeMediaUrl
+import looksee.angelll.com.services.LookSeeFirebaseMessagingService
 import org.json.JSONObject
 
 class AuthViewModel(application: Application) : AndroidViewModel(application) {
@@ -148,6 +149,18 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // MARK: - Push Notification Token Sync
+
+    fun syncPushToken() {
+        viewModelScope.launch {
+            if (!isSignedIn) return@launch
+            val idToken = fetchIdToken()
+            if (idToken.isNotBlank()) {
+                LookSeeFirebaseMessagingService.syncTokenToBackend(getApplication(), idToken)
+            }
+        }
+    }
+
     // MARK: - Core Methods
 
     fun checkSession() {
@@ -167,6 +180,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 fetchUserDetails()
                 if (isSignedIn) {
                     fetchUserUsageStats(force = true)
+                    syncPushToken()
                 }
             }
             isSignedIn
@@ -224,6 +238,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
                 fetchUserDetails()
                 fetchUserUsageStats(force = true)
+                syncPushToken()
                 true
             } else {
                 withContext(Dispatchers.Main) {
@@ -289,6 +304,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     initDatabaseRow(emailToSave = userEmail)
                     fetchUserDetails()
                     fetchUserUsageStats(force = true)
+                    syncPushToken()
                 } else {
                     withContext(Dispatchers.Main) {
                         errorMessage = "Additional steps required to sign in."
@@ -873,20 +889,28 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     ): Pair<Int, String?> = withContext(Dispatchers.IO) {
         var conn: HttpURLConnection? = null
         try {
+            val hasBody = body != null && (method == "POST" || method == "PATCH" || method == "PUT" || method == "DELETE")
+            val payloadBytes = if (hasBody) body.toString().toByteArray(Charsets.UTF_8) else ByteArray(0)
+            val securityHeaders = AppAttestService.buildSecurityHeaders(getApplication(), payloadBytes)
+
             val url = URL(urlStr)
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 15_000
                 readTimeout = 20_000
                 setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
                 if (!idToken.isNullOrEmpty()) {
                     setRequestProperty("Authorization", "Bearer $idToken")
                 }
+                securityHeaders.forEach { (key, value) ->
+                    setRequestProperty(key, value)
+                }
             }
 
-            if (body != null && (method == "POST" || method == "PATCH" || method == "PUT" || method == "DELETE")) {
+            if (hasBody) {
                 conn.doOutput = true
-                OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+                conn.outputStream.use { it.write(payloadBytes) }
             }
 
             val responseCode = conn.responseCode

@@ -58,8 +58,8 @@ data class ProcessingTrackerState(
 }
 
 /**
- * Tracks landmarks that just received new positive media uploads so the UI can pin them
- * under "PROCESSING NEW DATA" and poll every 15s until the backend updates frame counts.
+- Tracks landmarks that just received new positive media uploads so the UI can pin them
+- under "PROCESSING NEW DATA" and poll every 15s until the backend updates frame counts.
  */
 object BusinessProcessingTracker {
     private const val MAX_PROCESSING_WINDOW_MS = 15 * 60 * 1000L // 15 minutes safety expiry
@@ -731,6 +731,12 @@ internal fun interface BusinessHttpClient { suspend fun execute(request: Busines
 internal class UrlConnectionBusinessHttpClient : BusinessHttpClient {
     override suspend fun execute(request: BusinessHttpRequest): BusinessHttpResponse =
         withContext(Dispatchers.IO) {
+            val securityHeaders = if (request.url.startsWith(LOOKSEE_API_BASE_URL) && request.fileBody == null) {
+                AppAttestService.buildSecurityHeaders(request.body ?: ByteArray(0))
+            } else {
+                emptyMap()
+            }
+
             val connection = (URL(request.url).openConnection() as? HttpURLConnection) ?: error("The URL did not create an HTTP connection.")
             try {
                 connection.requestMethod = request.method
@@ -741,6 +747,10 @@ internal class UrlConnectionBusinessHttpClient : BusinessHttpClient {
                 request.accept?.let { connection.setRequestProperty("Accept", it) }
                 request.authorization?.let { connection.setRequestProperty("Authorization", it) }
                 request.contentType?.let { connection.setRequestProperty("Content-Type", it) }
+
+                securityHeaders.forEach { (key, value) ->
+                    connection.setRequestProperty(key, value)
+                }
 
                 request.headers?.forEach { (key, value) ->
                     connection.setRequestProperty(key, value)

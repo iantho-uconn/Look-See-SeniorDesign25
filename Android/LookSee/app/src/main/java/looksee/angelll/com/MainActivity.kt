@@ -1,10 +1,14 @@
 package looksee.angelll.com
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -12,13 +16,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
 import com.amplifyframework.AmplifyException
 import com.amplifyframework.auth.cognito.AWSCognitoAuthPlugin
 import com.amplifyframework.core.Amplify
 import com.amplifyframework.storage.s3.AWSS3StoragePlugin
 import io.sentry.android.core.SentryAndroid
 import kotlinx.coroutines.launch
+import looksee.angelll.com.models.AppAttestService
 import looksee.angelll.com.models.BusinessLandmark
+import looksee.angelll.com.services.LookSeeFirebaseMessagingService
 import looksee.angelll.com.ui.theme.LookSeeTheme
 import looksee.angelll.com.uifiles.*
 import looksee.angelll.com.viewmodels.AuthState
@@ -28,6 +35,16 @@ class MainActivity : ComponentActivity() {
 
     private val authViewModel: AuthViewModel by viewModels()
     private val authState: AuthState by viewModels()
+
+    private val requestNotificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { isGranted ->
+            if (isGranted) {
+                Log.i("LookSee_FCM", "✅ POST_NOTIFICATIONS permission granted.")
+                authViewModel.syncPushToken()
+            } else {
+                Log.w("LookSee_FCM", "⚠️ POST_NOTIFICATIONS permission denied.")
+            }
+        }
 
     companion object {
         @Volatile
@@ -46,6 +63,9 @@ class MainActivity : ComponentActivity() {
 
         configureAmplify()
         configureSentry()
+        AppAttestService.init(applicationContext)
+        LookSeeFirebaseMessagingService.ensureNotificationChannel(applicationContext)
+        requestNotificationPermissionIfNeeded()
 
         setContent {
             LookSeeTheme {
@@ -55,6 +75,18 @@ class MainActivity : ComponentActivity() {
                 ) {
                     RootView(vm = authViewModel, authState = authState)
                 }
+            }
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
     }
