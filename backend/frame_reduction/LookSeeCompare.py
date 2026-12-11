@@ -12,6 +12,7 @@ import re
 
 from boto3.dynamodb.types import TypeSerializer
 from botocore.config import Config
+from concurrent.futures import ThreadPoolExecutor
 from botocore.exceptions import ClientError
 
 
@@ -22,7 +23,7 @@ class DecimalEncoder(json.JSONEncoder):
         return super(DecimalEncoder, self).default(obj)
 
 
-s3_client = boto3.client("s3")
+s3_client = boto3.client("s3", config=Config(max_pool_connections=64))
 dynamodb = boto3.resource("dynamodb")
 sqs_client = boto3.client("sqs")
 sns_client = boto3.client("sns", region_name=os.environ.get("AWS_REGION", "us-east-1"))
@@ -575,7 +576,7 @@ def _fetch_candidate_reference_jpeg(cand, output_bucket):
 
 def _run_gps_visual_duplicate_check(sample_jpegs, landmark_id, landmark_record, submission_item, output_bucket):
     if not _flag_enabled("ENABLE_DUPLICATE_CHECK", "true") or not sample_jpegs:
-        return False, "", ""
+        return False, "", "", None
 
     lat = landmark_record.get("latitude")
     lng = landmark_record.get("longitude")
@@ -583,12 +584,12 @@ def _run_gps_visual_duplicate_check(sample_jpegs, landmark_id, landmark_record, 
         lat = submission_item.get("latitude")
         lng = submission_item.get("longitude")
     if lat is None or lng is None:
-        return False, "", ""
+        return False, "", "", None
 
     radius = float(os.environ.get("DUPLICATE_RADIUS_METERS", "50"))
     nearby = _find_nearby_landmarks(landmark_id, lat, lng, radius)
     if not nearby:
-        return False, "", ""
+        return False, "", "", None
 
     labeled_cands = []
     for cand in nearby:
@@ -596,7 +597,7 @@ def _run_gps_visual_duplicate_check(sample_jpegs, landmark_id, landmark_record, 
         if ref_jpeg:
             labeled_cands.append((cand, ref_jpeg))
     if not labeled_cands:
-        return False, "", ""
+        return False, "", "", None
 
     model_id = os.environ.get("MODERATION_VISION_MODEL_ID", "amazon.nova-lite-v1:0")
     print(f"Duplicate check: comparing {landmark_id} against {len(labeled_cands)} nearby landmark(s) 1-on-1...")
@@ -637,10 +638,18 @@ def _run_gps_visual_duplicate_check(sample_jpegs, landmark_id, landmark_record, 
                     f"This landmark appears to duplicate '{cname}', which is already registered at this location. "
                     "If you are the rightful owner or this is a separate business, request a manual review."
                 )
-                return True, "DUPLICATE_LANDMARK", reason
+                dup_info = {
+                    "duplicateOfLandmarkId": cid,
+                    "duplicateOfLabel": cname,
+                    "duplicateOfOwnerUserId": str(cand.get("ownerUserId") or cand.get("userId") or ""),
+                    "duplicateOfOwnerEmail": str(cand.get("userEmail") or ""),
+                    "duplicateDistanceMeters": cand.get("_distanceMeters"),
+                    "duplicateConfidence": round(conf, 3),
+                }
+                return True, "DUPLICATE_LANDMARK", reason, dup_info
         except Exception as exc:
             print(f"GPS/Visual duplicate check skipped for {cid} (fail-open): {exc}")
-    return False, "", ""
+    return False, "", "", None
 
 
 def _archive_and_reject_submission(
@@ -652,10 +661,12 @@ def _archive_and_reject_submission(
     item,
     category,
     reason,
+    duplicate_info=None,
 ):
     archive_prefix = f"moderation-archive/{landmark_id}/"
-    archived_count = 0
-    for src_key in saved_keys or []:
+    keys = [k for k in (saved_keys or []) if k]
+
+    def _copy_one(src_key):
         fname = src_key.rsplit("/", 1)[-1]
         dst_key = archive_prefix + fname
         try:
@@ -664,10 +675,28 @@ def _archive_and_reject_submission(
                 CopySource={"Bucket": output_bucket, "Key": src_key},
                 Key=dst_key,
             )
-            s3_client.delete_object(Bucket=output_bucket, Key=src_key)
-            archived_count += 1
+            return src_key
         except Exception as exc:
-            print(f"Archive move failed for {src_key}: {exc}")
+            print(f"Archive copy failed for {src_key}: {exc}")
+            return None
+
+    copied_keys = []
+    if keys:
+        with ThreadPoolExecutor(max_workers=32) as pool:
+            for res_key in pool.map(_copy_one, keys):
+                if res_key:
+                    copied_keys.append(res_key)
+
+    for i in range(0, len(copied_keys), 1000):
+        chunk = copied_keys[i : i + 1000]
+        try:
+            s3_client.delete_objects(
+                Bucket=output_bucket,
+                Delete={"Objects": [{"Key": k} for k in chunk], "Quiet": True},
+            )
+        except Exception as exc:
+            print(f"Archive batch delete failed for {len(chunk)} keys: {exc}")
+    archived_count = len(copied_keys)
 
     archive_meta = item.copy()
     archive_meta["class_name"] = class_name
@@ -712,6 +741,8 @@ def _archive_and_reject_submission(
         "actor": "AI_PIPELINE",
         "archivePrefix": archive_prefix,
     }
+    if duplicate_info:
+        payload["duplicateInfo"] = duplicate_info
     res = lambda_client.invoke(
         FunctionName=mod_fn,
         InvocationType="RequestResponse",
@@ -780,12 +811,13 @@ def process_object(input_bucket, video_key):
 
         already_trained_check = bool(landmark_record.get("isTrained")) or str(landmark_record.get("status", "")).strip().upper() == "ACTIVE"
         if not already_trained_check:
-            is_dup, dup_cat, dup_reason = _run_gps_visual_duplicate_check(
+            is_dup, dup_cat, dup_reason, dup_info = _run_gps_visual_duplicate_check(
                 sample_jpegs[:2], landmark_id, landmark_record, item, output_bucket
             )
             if is_dup:
                 _archive_and_reject_submission(
-                    output_bucket, saved_keys, landmark_id, submission_id, class_name, item, dup_cat, dup_reason
+                    output_bucket, saved_keys, landmark_id, submission_id, class_name, item, dup_cat, dup_reason,
+                    duplicate_info=dup_info,
                 )
                 return {"statusCode": 200, "body": f"Processing stopped. Status: REJECTED ({dup_cat})"}
 

@@ -339,6 +339,47 @@ def _handle_user_appeal(event):
 
     frame_b64, frame_mime = _fetch_sample_frame_b64(archive_prefix)
 
+    competing_block = ""
+    dup_id = str(landmark.get("duplicateOfLandmarkId") or (latest_log or {}).get("duplicateOfLandmarkId") or "").strip()
+    if dup_id:
+        comp_item = {}
+        try:
+            comp_item = landmarks_tbl.get_item(Key={"landmarkId": dup_id}).get("Item") or {}
+        except Exception:
+            comp_item = {}
+        comp_label = str(
+            comp_item.get("displayName") or comp_item.get("label")
+            or landmark.get("duplicateOfLabel") or (latest_log or {}).get("duplicateOfLabel") or "Unknown"
+        )
+        comp_status = str(comp_item.get("status") or "UNKNOWN")
+        comp_owner_id = str(
+            comp_item.get("ownerUserId") or comp_item.get("userId")
+            or landmark.get("duplicateOfOwnerUserId") or (latest_log or {}).get("duplicateOfOwnerUserId") or ""
+        )
+        comp_owner_email = str(
+            comp_item.get("userEmail")
+            or landmark.get("duplicateOfOwnerEmail") or (latest_log or {}).get("duplicateOfOwnerEmail") or ""
+        )
+        if not comp_owner_email and comp_owner_id:
+            try:
+                u_tbl = globals().get("users_tbl") or boto3.resource("dynamodb", region_name=REGION).Table(
+                    os.environ.get("USERS_TABLE", "LookSeeUsers")
+                )
+                u_item = u_tbl.get_item(Key={"userId": comp_owner_id}).get("Item") or {}
+                comp_owner_email = str(u_item.get("email") or u_item.get("userEmail") or "")
+            except Exception as exc:
+                print(f"Competing owner email lookup failed for {comp_owner_id}: {exc}")
+        comp_dist = str(landmark.get("duplicateDistanceMeters") or (latest_log or {}).get("duplicateDistanceMeters") or "")
+        comp_conf = str(landmark.get("duplicateConfidence") or (latest_log or {}).get("duplicateConfidence") or "")
+        extra_match = f" ({comp_dist}m, conf={comp_conf})" if (comp_dist or comp_conf) else ""
+        competing_block = (
+            f"\n**Competing Landmark:** {comp_label}{extra_match}\n"
+            f"**Competing Landmark ID:** {dup_id}\n"
+            f"**Competing Landmark Status:** {comp_status}\n"
+            f"**Competing Owner User ID:** {comp_owner_id or 'Unknown'}\n"
+            f"**Competing Owner Email:** {comp_owner_email or 'Unknown'}\n"
+        )
+
     description = (
         f"**Landmark:** {label}\n"
         f"**Landmark ID:** {landmark_id}\n"
@@ -349,7 +390,8 @@ def _handle_user_appeal(event):
         f"**Rejection Category:** {category}\n"
         f"**Original Rejection Reason:** {reason}\n"
         f"**Token Status:** {token_hold}\n"
-        f"**Archive S3 Path:** s3://{MODELS_BUCKET}/{archive_prefix or '(none)'}\n\n"
+        f"**Archive S3 Path:** s3://{MODELS_BUCKET}/{archive_prefix or '(none)'}\n"
+        f"{competing_block}\n"
         f"**User Appeal / Feedback:**\n{appeal_msg}"
     )
 
@@ -436,6 +478,13 @@ def _admin_reject(event):
     category = str(event.get("category") or "MANUAL_REMOVAL").strip().upper()
     actor = str(event.get("actor") or "admin").strip()
     archive_prefix = str(event.get("archivePrefix") or "").strip()
+    dup_info = event.get("duplicateInfo") if isinstance(event.get("duplicateInfo"), dict) else {}
+    dup_of_id = str(dup_info.get("duplicateOfLandmarkId") or "").strip()
+    dup_of_label = str(dup_info.get("duplicateOfLabel") or "").strip()
+    dup_of_owner_id = str(dup_info.get("duplicateOfOwnerUserId") or "").strip()
+    dup_of_owner_email = str(dup_info.get("duplicateOfOwnerEmail") or "").strip()
+    dup_dist = dup_info.get("duplicateDistanceMeters")
+    dup_conf = dup_info.get("duplicateConfidence")
     if not landmark_id or not reason:
         return {"ok": False, "error": "landmarkId and reason are required"}
 
@@ -454,6 +503,32 @@ def _admin_reject(event):
         archive_prefix = str(landmark.get("moderationArchivePrefix") or f"moderation-archive/{landmark_id}/")
 
     mod_id = f"MOD#{landmark_id}#{now_ts}#{uuid.uuid4().hex[:6]}"
+    dup_set = ""
+    dup_vals = {}
+    dup_log_fields = {}
+    if dup_of_id:
+        dup_set = (
+            ", duplicateOfLandmarkId = :doid, duplicateOfLabel = :dolbl, "
+            "duplicateOfOwnerUserId = :dooid, duplicateOfOwnerEmail = :doem, "
+            "duplicateDistanceMeters = :ddist, duplicateConfidence = :dconf"
+        )
+        dup_vals = {
+            ":doid": dup_of_id,
+            ":dolbl": dup_of_label,
+            ":dooid": dup_of_owner_id,
+            ":doem": dup_of_owner_email,
+            ":ddist": str(dup_dist) if dup_dist is not None else "",
+            ":dconf": str(dup_conf) if dup_conf is not None else "",
+        }
+        dup_log_fields = {
+            "duplicateOfLandmarkId": dup_of_id,
+            "duplicateOfLabel": dup_of_label,
+            "duplicateOfOwnerUserId": dup_of_owner_id,
+            "duplicateOfOwnerEmail": dup_of_owner_email,
+            "duplicateDistanceMeters": str(dup_dist) if dup_dist is not None else "",
+            "duplicateConfidence": str(dup_conf) if dup_conf is not None else "",
+        }
+
     landmarks_tbl.update_item(
         Key={"landmarkId": landmark_id},
         UpdateExpression=(
@@ -461,7 +536,7 @@ def _admin_reject(event):
             "rejectionReason = :rr, rejectionCategory = :rc, rejectedAt = :at, "
             "previousStatusBeforeRejection = :prev, wasTrainedBeforeRejection = :wt, "
             "moderationArchivePrefix = :ap, latestModerationId = :mid, "
-            "tokenHoldStatus = :hold, appealStatus = :none, updatedAt = :u"
+            "tokenHoldStatus = :hold, appealStatus = :none, updatedAt = :u" + dup_set
         ),
         ExpressionAttributeNames={"#st": "status"},
         ExpressionAttributeValues={
@@ -477,10 +552,11 @@ def _admin_reject(event):
             ":hold": "HELD",
             ":none": "NONE",
             ":u": str(now_ts),
+            **dup_vals,
         },
     )
 
-    mod_tbl.put_item(Item={
+    mod_item = {
         "moderationId": mod_id,
         "landmarkId": landmark_id,
         "userId": owner_id or "UNKNOWN",
@@ -498,7 +574,9 @@ def _admin_reject(event):
         "appealStatus": "NONE",
         "tokenHoldStatus": "HELD",
         "createdAt": now_ts,
-    })
+    }
+    mod_item.update(dup_log_fields)
+    mod_tbl.put_item(Item=mod_item)
 
     active_strikes, _, _ = _user_strikes(owner_id) if owner_id else (0, 0, [])
     pushed = _send_push(
@@ -715,11 +793,25 @@ def _extract_landmark_id(body):
         str((body.get("issue") or {}).get("fields", {}).get("description") or ""),
         str((body.get("issue") or {}).get("fields", {}).get("summary") or ""),
     ])
-    m = re.search(r"Landmark ID:\**\s*([A-Za-z0-9_-]{6,128})", blob, flags=re.IGNORECASE)
+    m = re.search(r"(?<!Competing )Landmark ID:\**\s*([A-Za-z0-9_-]{6,128})", blob, flags=re.IGNORECASE)
     if m:
         return m.group(1).strip()
     m2 = re.search(r"\b(landmark_[A-Za-z0-9_-]{4,64})\b", blob)
     return m2.group(1).strip() if m2 else ""
+
+
+def _extract_competing_landmark_id(body):
+    explicit = str(body.get("competingLandmarkId") or body.get("targetLandmarkId") or "").strip()
+    if explicit:
+        return explicit
+    blob = "\n".join([
+        str(body.get("description") or ""),
+        str(body.get("summary") or ""),
+        str((body.get("issue") or {}).get("fields", {}).get("description") or ""),
+        str((body.get("issue") or {}).get("fields", {}).get("summary") or ""),
+    ])
+    m = re.search(r"Competing Landmark ID:\**\s*([A-Za-z0-9_-]{6,128})", blob, flags=re.IGNORECASE)
+    return m.group(1).strip() if m else ""
 
 
 def _handle_jira_webhook(event):
@@ -749,17 +841,51 @@ def _handle_jira_webhook(event):
         "FORFEIT": "UPHOLD_FORFEIT",
         "DENY": "UPHOLD_FORFEIT",
         "UPHOLD": "UPHOLD_FORFEIT",
+        "TAKE_DOWN": "TAKE_DOWN",
+        "TAKEDOWN": "TAKE_DOWN",
+        "SUSPEND": "TAKE_DOWN",
+        "REMOVE": "TAKE_DOWN",
+        "HIDE": "TAKE_DOWN",
     }
     action = action_map.get(raw_action)
     if not action:
-        return _resp(400, {"error": f"Unsupported action '{raw_action}'. Use APPROVE_RESTORE, UPHOLD_REFUND, or UPHOLD_FORFEIT."})
+        return _resp(400, {"error": f"Unsupported action '{raw_action}'. Use APPROVE_RESTORE, UPHOLD_REFUND, UPHOLD_FORFEIT, or TAKE_DOWN."})
 
     landmark_id = _extract_landmark_id(body)
-    if not landmark_id:
+    competing_id = _extract_competing_landmark_id(body)
+    if not landmark_id and not competing_id:
         return _resp(400, {"error": "Could not determine landmarkId from webhook payload or Jira description."})
 
     admin_note = str(body.get("adminNote") or body.get("comment") or "").strip()
-    if action == "APPROVE_RESTORE":
+    if action == "TAKE_DOWN":
+        if competing_id:
+            target_id = competing_id
+            target_mode = "COMPETING_LANDMARK"
+            category = "OWNERSHIP_DISPUTE"
+            reason = admin_note or "Removed after ownership/duplicate review."
+        else:
+            target_id = landmark_id
+            target_mode = "REPORTED_LANDMARK"
+            category = "REPORT_TAKEDOWN"
+            reason = admin_note or "Removed after manual review of a user report."
+            existing = landmarks_tbl.get_item(Key={"landmarkId": target_id}, ConsistentRead=True).get("Item")
+            if not existing:
+                return _resp(400, {"ok": False, "error": f"Landmark {target_id} not found."})
+            cur_st = str(existing.get("status") or "").strip().upper()
+            if cur_st in ("REJECTED", "APPEAL_PENDING"):
+                return _resp(400, {
+                    "ok": False,
+                    "error": f"Landmark {target_id} is already {cur_st}. Use Deny + Refund/Forfeit on appeal tickets.",
+                })
+        res = _admin_reject({
+            "landmarkId": target_id,
+            "reason": reason,
+            "category": category,
+            "actor": "JIRA_ADMIN",
+        })
+        if isinstance(res, dict):
+            res["targetMode"] = target_mode
+    elif action == "APPROVE_RESTORE":
         res = _admin_approve_restore({
             "landmarkId": landmark_id,
             "adminNote": admin_note or "Approved after manual review.",
