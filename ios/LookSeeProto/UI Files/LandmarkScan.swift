@@ -110,7 +110,7 @@ struct LandmarkScan: View {
                     .zIndex(5)
                 }
             }
-            .overlay(alignment: .topTrailing) {
+            /*  .overlay(alignment: .topTrailing) {
                 if isActive, !isWarmingUp, !infoView.infoView {
                     Button("Open Ad Inspector") {
                         Task { @MainActor in
@@ -125,7 +125,7 @@ struct LandmarkScan: View {
                     .padding(.top, 60)
                     .padding(.trailing, 16)
                 }
-            }
+            }*/
             .animation(
                 .easeOut(duration: 0.25),
                 value: zoomIndicatorVisible

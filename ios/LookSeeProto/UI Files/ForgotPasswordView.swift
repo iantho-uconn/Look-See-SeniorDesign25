@@ -137,7 +137,7 @@ struct ForgotPasswordView: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Done") {
-                        IsKeyboard = false
+                        focusedField = nil
                     }
                 }
             }
