@@ -1,5 +1,6 @@
 package looksee.angelll.com.uifiles
 
+import android.util.Log
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -43,40 +44,44 @@ import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.MapStyleOptions
 import com.google.maps.android.compose.*
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import looksee.angelll.com.R
+import looksee.angelll.com.detection.*
 import looksee.angelll.com.models.*
 import looksee.angelll.com.services.*
 import looksee.angelll.com.ui.theme.AppleBlue
 import looksee.angelll.com.ui.theme.AppleOrange
 import looksee.angelll.com.viewmodels.*
-import looksee.angelll.com.detection.*
-import kotlin.math.roundToInt
 
-private fun isTrainedAndActiveForMap(
+private fun mapFilterBlockReason(
     landmark: NearbyLandmark,
     inactiveIds: Set<String>,
     hiddenIds: Set<String>,
     infoView: VariableContainer
-): Boolean {
+): String? {
     // 1. Must have a valid trained clusterId and not be processing
     val cluster = landmark.clusterId?.trim().orEmpty()
-    if (cluster.isEmpty()) return false
-    if (landmark.isProcessing == true) return false
+    if (cluster.isEmpty()) return "missing_clusterId"
+    if (landmark.isProcessing == true) return "isProcessing=true"
 
-    // 2. Strict allowlist: status must be "ACTIVE" (blocks "TRAINING", "NEEDS_MORE_MEDIA", etc.)
-    val normalizedStatus = landmark.status?.trim()?.uppercase().orEmpty()
-    if (normalizedStatus != "ACTIVE") return false
-
-    // 3. Must be active and visible on map (respecting immediate local toggles)
+    val isLocallyModified = infoView.isLocallyModified(landmark.landmarkId)
     val isLocallyInactive = inactiveIds.contains(landmark.landmarkId) ||
             VariableContainer.isLandmarkInactive(landmark.landmarkId)
     val isLocallyHidden = hiddenIds.contains(landmark.landmarkId) ||
             VariableContainer.isLandmarkHiddenOnMap(landmark.landmarkId)
 
+    // 2. Strict allowlist: status must be "ACTIVE" (or "INACTIVE" only if locally re-enabled)
+    val normalizedStatus = landmark.status?.trim()?.uppercase().orEmpty()
+    val statusAllowed = normalizedStatus == "ACTIVE" ||
+            (normalizedStatus == "INACTIVE" && isLocallyModified && !isLocallyInactive)
+    if (!statusAllowed) return "status=$normalizedStatus"
+
+    // 3. Must be active and visible on map (respecting immediate local toggles)
     val isActive: Boolean
     val isVisible: Boolean
-    if (infoView.isLocallyModified(landmark.landmarkId)) {
+    if (isLocallyModified) {
         isActive = !isLocallyInactive
         isVisible = !isLocallyHidden
     } else {
@@ -84,8 +89,17 @@ private fun isTrainedAndActiveForMap(
         isVisible = (landmark.isVisibleOnMap ?: true) && !isLocallyHidden
     }
 
-    return isActive && isVisible
+    if (!isActive) return "inactive(localMod=$isLocallyModified,backend=${landmark.isActive})"
+    if (!isVisible) return "hiddenOnMap(localMod=$isLocallyModified,backend=${landmark.isVisibleOnMap})"
+    return null
 }
+
+private fun isTrainedAndActiveForMap(
+    landmark: NearbyLandmark,
+    inactiveIds: Set<String>,
+    hiddenIds: Set<String>,
+    infoView: VariableContainer
+): Boolean = mapFilterBlockReason(landmark, inactiveIds, hiddenIds, infoView) == null
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -119,21 +133,47 @@ fun LandmarkMapScreen(
     }
 
     val filterSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var hasCompletedInitialFetch by remember { mutableStateOf(false) }
 
     LaunchedEffect(rawLandmarks) {
         VariableContainer.initialize(context)
         infoView.allLandmarks = rawLandmarks
     }
 
-    val activeLandmarks = remember(
+    // Diagnostic log to pinpoint why any landmark is visible or hidden on the map
+    LaunchedEffect(rawLandmarks, infoView.inactiveLandmarkIds, infoView.hiddenMapLandmarkIds) {
+        Log.d("LookSee_MapFilter", "Received ${rawLandmarks.size} raw landmarks from /landmarks/map")
+        rawLandmarks.forEach { landmark ->
+            val reason = mapFilterBlockReason(
+                landmark,
+                infoView.inactiveLandmarkIds,
+                infoView.hiddenMapLandmarkIds,
+                infoView
+            )
+            if (reason != null) {
+                Log.d(
+                    "LookSee_MapFilter",
+                    "HIDDEN '${landmark.label}' (${landmark.landmarkId}): $reason"
+                )
+            } else {
+                Log.d(
+                    "LookSee_MapFilter",
+                    "VISIBLE '${landmark.label}' (${landmark.landmarkId}) @ ${landmark.latitude},${landmark.longitude}"
+                )
+            }
+        }
+    }
+
+    // Base map landmarks independent of searchText so typing never mounts/unmounts MarkerComposables
+    val eligibleLandmarks = remember(
         rawLandmarks,
-        searchText,
         myUploadsOnly,
         promotedOnly,
         selectedClusters.toList(),
         infoView.inactiveLandmarkIds,
         infoView.hiddenMapLandmarkIds,
-        vm.userEmail
+        vm.userEmail,
+        vm.userId
     ) {
         val prefs = context.getSharedPreferences("LookSeePrefs", android.content.Context.MODE_PRIVATE)
         if (vm.userEmail.isNotEmpty()) {
@@ -147,17 +187,44 @@ fun LandmarkMapScreen(
             }
 
             val cluster = landmark.clusterId?.trim().orEmpty()
-            val matchesUser = if (myUploadsOnly) landmark.createdBy == currentEmail else true
+            val matchesUser = if (myUploadsOnly) {
+                landmark.createdBy.equals(currentEmail, ignoreCase = true) ||
+                        (vm.userId.isNotEmpty() && landmark.createdBy == vm.userId)
+            } else {
+                true
+            }
             val matchesPromo = if (promotedOnly) landmark.promotionEnabled else true
             val matchesCluster = if (selectedClusters.isEmpty()) true else cluster in selectedClusters
-            val matchesSearch = if (searchText.isEmpty()) true else landmark.label.contains(searchText, ignoreCase = true)
 
-            matchesUser && matchesPromo && matchesCluster && matchesSearch
+            matchesUser && matchesPromo && matchesCluster
         }
     }
 
-    LaunchedEffect(activeLandmarks) {
-        if (infoView.infoView && infoView.isMapPin && !activeLandmarks.any { it.landmarkId == infoView.landmarkId }) {
+    val cleanedSearchText = searchText.trim()
+
+    val matchingSearchIds = remember(
+        eligibleLandmarks,
+        cleanedSearchText,
+        infoView.displayNameOverrides
+    ) {
+        if (cleanedSearchText.isEmpty()) {
+            eligibleLandmarks.map { it.landmarkId }.toSet()
+        } else {
+            eligibleLandmarks
+                .filter { landmark ->
+                    val resolvedName = infoView.displayNameOverrides[landmark.landmarkId]
+                        ?: VariableContainer.getDisplayName(landmark.landmarkId)
+                        ?: landmark.label
+                    resolvedName.contains(cleanedSearchText, ignoreCase = true) ||
+                            landmark.label.contains(cleanedSearchText, ignoreCase = true)
+                }
+                .map { it.landmarkId }
+                .toSet()
+        }
+    }
+
+    LaunchedEffect(eligibleLandmarks) {
+        if (infoView.infoView && infoView.isMapPin && !eligibleLandmarks.any { it.landmarkId == infoView.landmarkId }) {
             infoView.dismissLandmark()
         }
     }
@@ -179,7 +246,7 @@ fun LandmarkMapScreen(
     }
 
     val mapStyleOptions = remember {
-        MapStyleOptions.loadRawResourceStyle(context, R.raw.map_style)
+        runCatching { MapStyleOptions.loadRawResourceStyle(context, R.raw.map_style) }.getOrNull()
     }
 
     var hasSetInitialCameraPosition by remember { mutableStateOf(false) }
@@ -197,6 +264,7 @@ fun LandmarkMapScreen(
         val fallbackTarget = cameraPositionState.position.target
         val meters = (if (isGlobalSearch) 50000.0 else searchRadiusMiles.toDouble()) * 1609.34
         nearbyService.fetchNearby(fallbackTarget.latitude, fallbackTarget.longitude, meters)
+        hasCompletedInitialFetch = true
     }
 
     LaunchedEffect(locationState) {
@@ -209,6 +277,7 @@ fun LandmarkMapScreen(
 
             val meters = (if (isGlobalSearch) 50000.0 else searchRadiusMiles.toDouble()) * 1609.34
             nearbyService.fetchNearby(fix.latitude, fix.longitude, meters)
+            hasCompletedInitialFetch = true
         }
     }
 
@@ -218,6 +287,20 @@ fun LandmarkMapScreen(
             val meters = (if (isGlobalSearch) 50000.0 else searchRadiusMiles.toDouble()) * 1609.34
             nearbyService.fetchNearby(target.latitude, target.longitude, meters)
         }
+    }
+
+    // Re-sync with /landmarks/map after local Active, Map-Visibility, or Coordinate edits so unhidden or moved pins update
+    LaunchedEffect(
+        infoView.inactiveLandmarkIds,
+        infoView.hiddenMapLandmarkIds,
+        infoView.coordinateOverrides,
+        infoView.displayNameOverrides
+    ) {
+        if (!hasCompletedInitialFetch) return@LaunchedEffect
+        delay(900)
+        val target = cameraPositionState.position.target
+        val meters = (if (isGlobalSearch) 50000.0 else searchRadiusMiles.toDouble()) * 1609.34
+        nearbyService.fetchNearby(target.latitude, target.longitude, meters)
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -236,127 +319,135 @@ fun LandmarkMapScreen(
                 tiltGesturesEnabled = true,
                 zoomGesturesEnabled = true,
                 rotationGesturesEnabled = true
-            )
+            ),
+            onMapClick = { focusManager.clearFocus() }
         ) {
-            activeLandmarks.forEach { landmark ->
-                val isSelected = infoView.infoView && infoView.landmarkId == landmark.landmarkId
-                val state = rememberMarkerState(
-                    key = landmark.landmarkId,
-                    position = LatLng(landmark.latitude, landmark.longitude)
-                )
-
-                MarkerComposable(
-                    keys = arrayOf<Any>(landmark.landmarkId, landmark.promotionEnabled, isSelected),
-                    state = state,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        focusManager.clearFocus()
-                        infoView.presentNearbyLandmark(landmark)
-                        true
-                    }
-                ) {
-                    LandmarkMarker(
-                        landmark = landmark,
-                        isSelected = isSelected
+            eligibleLandmarks.forEach { landmark ->
+                key(landmark.landmarkId) {
+                    val isSelected = infoView.infoView && infoView.landmarkId == landmark.landmarkId
+                    val isSearchVisible = landmark.landmarkId in matchingSearchIds
+                    val overrideCoords = infoView.coordinateOverrides[landmark.landmarkId]
+                        ?: VariableContainer.getCoordinates(landmark.landmarkId)
+                    val markerLat = overrideCoords?.first ?: landmark.latitude
+                    val markerLon = overrideCoords?.second ?: landmark.longitude
+                    val state = rememberUpdatedMarkerState(
+                        position = LatLng(markerLat, markerLon)
                     )
+
+                    MarkerComposable(
+                        keys = arrayOf<Any>(landmark.landmarkId, landmark.promotionEnabled, isSelected),
+                        state = state,
+                        visible = isSearchVisible,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            focusManager.clearFocus()
+                            infoView.presentNearbyLandmark(landmark)
+                            true
+                        }
+                    ) {
+                        LandmarkMarker(
+                            landmark = landmark,
+                            isSelected = isSelected
+                        )
+                    }
                 }
             }
         }
 
-        AnimatedVisibility(
-            visible = true,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopEnd)
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(top = 80.dp, start = 20.dp, end = 20.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .safeDrawingPadding()
-                    .padding(top = 80.dp, start = 20.dp, end = 20.dp),
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+            // Search Bar
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = Color(0xB32C2C2E),
+                shape = RoundedCornerShape(20.dp)
             ) {
-                // Search Bar
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = Color(0xB32C2C2E),
-                    shape = RoundedCornerShape(20.dp)
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Search, contentDescription = null, tint = AppleBlue, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (searchText.isEmpty()) {
-                                Text("Search landmarks...", color = Color.Gray, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                            }
-                            BasicTextField(
-                                value = searchText,
-                                onValueChange = { searchText = it },
-                                textStyle = TextStyle(color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium),
-                                modifier = Modifier.fillMaxWidth(),
-                                cursorBrush = SolidColor(AppleBlue),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(
-                                    onSearch = {
-                                        focusManager.clearFocus()
-                                        activeLandmarks.firstOrNull()?.let { firstMatch ->
-                                            coroutineScope.launch {
-                                                cameraPositionState.animate(
-                                                    CameraUpdateFactory.newLatLngZoom(
-                                                        LatLng(firstMatch.latitude, firstMatch.longitude), 17f
-                                                    ),
-                                                    1000
-                                                )
-                                            }
+                    Icon(Icons.Default.Search, contentDescription = null, tint = AppleBlue, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchText.isEmpty()) {
+                            Text("Search landmarks...", color = Color.Gray, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        }
+                        BasicTextField(
+                            value = searchText,
+                            onValueChange = { searchText = it },
+                            singleLine = true,
+                            maxLines = 1,
+                            textStyle = TextStyle(color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium),
+                            modifier = Modifier.fillMaxWidth(),
+                            cursorBrush = SolidColor(AppleBlue),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    focusManager.clearFocus()
+                                    val firstMatch = eligibleLandmarks.firstOrNull { it.landmarkId in matchingSearchIds }
+                                    if (firstMatch != null) {
+                                        val coords = infoView.coordinateOverrides[firstMatch.landmarkId]
+                                            ?: VariableContainer.getCoordinates(firstMatch.landmarkId)
+                                        val targetLat = coords?.first ?: firstMatch.latitude
+                                        val targetLon = coords?.second ?: firstMatch.longitude
+                                        coroutineScope.launch {
+                                            cameraPositionState.animate(
+                                                CameraUpdateFactory.newLatLngZoom(
+                                                    LatLng(targetLat, targetLon), 17f
+                                                ),
+                                                1000
+                                            )
                                         }
                                     }
-                                )
+                                }
                             )
-                        }
-                        if (searchText.isNotEmpty()) {
-                            Icon(
-                                Icons.Default.Cancel,
-                                contentDescription = "Clear",
-                                tint = Color.Gray,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        searchText = ""
-                                        focusManager.clearFocus()
-                                    }
-                            )
-                        }
+                        )
+                    }
+                    if (searchText.isNotEmpty()) {
+                        Icon(
+                            Icons.Default.Cancel,
+                            contentDescription = "Clear",
+                            tint = Color.Gray,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    searchText = ""
+                                }
+                        )
                     }
                 }
+            }
 
-                // Filter FAB
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xB32C2C2E))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            focusManager.clearFocus()
-                            showFilterSheet = true
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    BadgedBox(badge = {
-                        if (myUploadsOnly || promotedOnly || selectedClusters.isNotEmpty()) {
-                            Badge(
-                                containerColor = AppleOrange,
-                                modifier = Modifier.size(14.dp).offset(x = (-2).dp, y = 2.dp)
-                            )
-                        }
-                    }) {
-                        Icon(Icons.Default.Tune, contentDescription = "Filter", tint = Color.White, modifier = Modifier.size(20.dp))
+            // Filter FAB
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xB32C2C2E))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        focusManager.clearFocus()
+                        showFilterSheet = true
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                BadgedBox(badge = {
+                    if (myUploadsOnly || promotedOnly || selectedClusters.isNotEmpty()) {
+                        Badge(
+                            containerColor = AppleOrange,
+                            modifier = Modifier.size(14.dp).offset(x = (-2).dp, y = 2.dp)
+                        )
                     }
+                }) {
+                    Icon(Icons.Default.Tune, contentDescription = "Filter", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -614,7 +705,7 @@ fun FilterMenuContent(
                                     textAlign = TextAlign.End,
                                     fontWeight = FontWeight.SemiBold
                                 ),
-                                modifier = Modifier.width(76.dp).height(48.dp),
+                                modifier = Modifier.width(76.dp).heightIn(min = 52.dp),
                                 shape = RoundedCornerShape(8.dp)
                             )
                             Spacer(Modifier.width(6.dp))

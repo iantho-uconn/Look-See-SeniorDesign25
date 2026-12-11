@@ -11,6 +11,7 @@ import CoreLocation
 
 struct LandmarkMapView: View {
     @EnvironmentObject var vm: AuthViewModel
+    @Environment(\.scenePhase) private var scenePhase
 
     @StateObject private var nearbyService = NearbyLandmarkService()
     @StateObject private var locationManager = LocationManager()
@@ -30,6 +31,8 @@ struct LandmarkMapView: View {
     @State private var selectedClusters: Set<String> = []
 
     @State private var filteredLandmarks: [NearbyLandmark] = []
+    @State private var lastMapFetchAt: Date?
+    @State private var isFetchingMapData = false
 
     @FocusState private var IsKeyboard: Bool
 
@@ -63,8 +66,8 @@ struct LandmarkMapView: View {
             isActive = !isLocallyInactive
             isVisible = !isLocallyHidden
         } else {
-            isActive = (landmark.isActive ?? true) && !isLocallyInactive
-            isVisible = (landmark.isVisibleOnMap ?? true) && !isLocallyHidden
+            isActive = landmark.isActive ?? true
+            isVisible = landmark.isVisibleOnMap ?? true
         }
 
         return isActive && isVisible
@@ -196,10 +199,25 @@ struct LandmarkMapView: View {
         .task {
             if !locationManager.isAuthorized { locationManager.requestPermissionIfNeeded() }
             await vm.fetchUserEmail()
-            await fetchMapData()
+            await refreshMapDataIfNeeded(force: true)
         }
         .onAppear {
             applyFilters()
+            Task { await refreshMapDataIfNeeded(force: false) }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                Task { await refreshMapDataIfNeeded(force: false) }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .lookSeeModerationPushReceived)) { _ in
+            Task { await refreshMapDataIfNeeded(force: true) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .lookSeeModerationPushTapped)) { _ in
+            Task { await refreshMapDataIfNeeded(force: true) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("RefreshBusinessLandmarks"))) { _ in
+            Task { await refreshMapDataIfNeeded(force: true) }
         }
         .sheet(isPresented: $showFilterSheet, onDismiss: { Task { await fetchMapData() } }) {
             filterMenuSheet
@@ -280,10 +298,21 @@ struct LandmarkMapView: View {
         }
     }
 
+    private func refreshMapDataIfNeeded(force: Bool) async {
+        if !force, let lastMapFetchAt, Date().timeIntervalSince(lastMapFetchAt) < 10 {
+            return
+        }
+        await fetchMapData()
+    }
+
     private func fetchMapData() async {
+        guard !isFetchingMapData else { return }
         guard locationManager.isAuthorized, let lat = locationManager.latitude, let lon = locationManager.longitude else { return }
+        isFetchingMapData = true
+        defer { isFetchingMapData = false }
         let meters = (isGlobalSearch ? 50000.0 : searchRadiusMiles) * 1609.34
         await nearbyService.fetchNearby(latitude: lat, longitude: lon, radiusMeters: meters)
+        lastMapFetchAt = Date()
         applyFilters()
     }
 

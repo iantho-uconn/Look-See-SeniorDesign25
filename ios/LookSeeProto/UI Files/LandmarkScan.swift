@@ -335,7 +335,12 @@ struct LandmarkScan: View {
         // If backend confirms inactive and user didn't just reactivate it locally, close popup and sync cache
         if liveInfo.isActive == false {
             if !infoView.isLocallyModified(landmarkId) || VariableContainer.isLandmarkInactive(landmarkId) {
-                infoView.setLandmarkState(landmarkId: landmarkId, isActive: false, isVisibleOnMap: false)
+                infoView.setLandmarkState(
+                    landmarkId: landmarkId,
+                    isActive: false,
+                    isVisibleOnMap: false,
+                    markLocallyModified: false
+                )
                 infoView.infoView = false
                 return
             }

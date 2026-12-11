@@ -60,6 +60,12 @@ struct BusinessLandmarkDetailView: View {
     @State private var isDeletingLandmark = false
     @State private var deleteErrorMessage: String?
 
+    @State private var isShowingAppealSheet = false
+    @State private var appealDraftMessage = ""
+    @State private var isSubmittingAppeal = false
+    @State private var appealErrorMessage: String?
+    @State private var appealSuccessMessage: String?
+
     @State private var showPositivePicker = false
     @State private var showNegativePicker = false
     @State private var showPositiveCamera = false
@@ -132,8 +138,8 @@ struct BusinessLandmarkDetailView: View {
             initialActive = !cachedInactive
             initialVisibleOnMap = initialActive && !cachedHidden
         } else {
-            initialActive = (landmark.isActive ?? true) && !cachedInactive
-            initialVisibleOnMap = initialActive && (landmark.isVisibleOnMap ?? true) && !cachedHidden
+            initialActive = landmark.isActive ?? true
+            initialVisibleOnMap = initialActive && (landmark.isVisibleOnMap ?? true)
         }
 
         _currentLandmark = State(initialValue: landmark)
@@ -168,6 +174,10 @@ struct BusinessLandmarkDetailView: View {
             VStack(spacing: 24) {
 
                 statusBanner
+
+                if currentLandmark.isModerationLocked {
+                    moderationActionCard
+                }
 
                 // MARK: - Header
                 VStack(alignment: .leading, spacing: 12) {
@@ -218,7 +228,7 @@ struct BusinessLandmarkDetailView: View {
                                 .background(primaryColor.opacity(0.1))
                                 .clipShape(Capsule())
                             }
-                            .disabled(isUploadingThumbnail)
+                            .disabled(isUploadingThumbnail || currentLandmark.isModerationLocked)
                         }
                         Spacer(minLength: 0)
                     }
@@ -276,6 +286,8 @@ struct BusinessLandmarkDetailView: View {
                             .clipShape(Capsule())
                         }
                     }
+                    .disabled(currentLandmark.isModerationLocked)
+                    .opacity(currentLandmark.isModerationLocked ? 0.5 : 1.0)
                     .padding(.top, 4)
 
                     Divider()
@@ -403,33 +415,50 @@ struct BusinessLandmarkDetailView: View {
                                 }
                             )
                         ) {
-                            Label(
-                                displayedIsActive ? "Active Landmark" : "Inactive Landmark",
-                                systemImage: displayedIsActive ? "checkmark.circle.fill" : "pause.circle.fill"
-                            )
-                            .foregroundStyle(displayedIsActive ? .green : .secondary)
-                            .font(.system(size: 16, weight: .semibold))
+                            HStack(spacing: 12) {
+                                Image(systemName: displayedIsActive ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                    .font(.system(size: 20))
+                                    .foregroundStyle(displayedIsActive ? .green : .red)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Active Landmark")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(displayedIsActive ? "Active · Scannable in AR" : "Inactive · Paused on AR & Map")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(displayedIsActive ? .green : .red)
+                                }
+                            }
                         }
+                        .toggleStyle(RedGreenToggleStyle())
                         .padding(16)
 
                         Divider().padding(.leading, 50)
 
+                        let mapIsVisible = displayedIsActive && displayedIsVisibleOnMap
                         Toggle(
                             isOn: Binding(
-                                get: { displayedIsActive && displayedIsVisibleOnMap },
+                                get: { mapIsVisible },
                                 set: { newValue in
                                     displayedIsVisibleOnMap = newValue
                                     scheduleManagementUpdate()
                                 }
                             )
                         ) {
-                            Label(
-                                (displayedIsActive && displayedIsVisibleOnMap) ? "Visible on Map" : "Hidden on Map",
-                                systemImage: (displayedIsActive && displayedIsVisibleOnMap) ? "map.fill" : "eye.slash.fill"
-                            )
-                            .foregroundStyle((displayedIsActive && displayedIsVisibleOnMap) ? primaryColor : .secondary)
-                            .font(.system(size: 16, weight: .semibold))
+                            HStack(spacing: 12) {
+                                Image(systemName: mapIsVisible ? "map.fill" : "eye.slash.fill")
+                                    .font(.system(size: 20))
+                                    .foregroundStyle(mapIsVisible ? .green : .red)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Map Visibility")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(mapIsVisible ? "Visible on Map" : "Hidden from Map")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(mapIsVisible ? .green : .red)
+                                }
+                            }
                         }
+                        .toggleStyle(RedGreenToggleStyle())
                         .disabled(!displayedIsActive)
                         .opacity(displayedIsActive ? 1 : 0.5)
                         .padding(16)
@@ -795,6 +824,9 @@ struct BusinessLandmarkDetailView: View {
                 )
             }
         }
+        .sheet(isPresented: $isShowingAppealSheet) {
+            appealReviewSheet
+        }
         .sheet(isPresented: $isShowingDeleteLandmarkSheet) {
             deleteLandmarkSheet
         }
@@ -890,13 +922,25 @@ struct BusinessLandmarkDetailView: View {
     }
 
     private var bannerConfig: (color: Color, icon: String, title: String, message: String) {
-        let status = landmark.status ?? ""
-        let isProcessing = landmark.isProcessing
+        let status = currentLandmark.status ?? ""
+        let isProcessing = currentLandmark.isProcessing
 
-        if container.isLandmarkProcessingNewData(landmark) {
+        if status == "REJECTED" {
+            let reason = currentLandmark.rejectionReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let msg = reason.isEmpty ? "This landmark was not approved. Review the details below to request a manual review or remove it." : reason
+            return (.red, "xmark.octagon.fill", "Rejected", msg)
+        } else if status == "APPEAL_PENDING" {
+            let ticketSuffix: String
+            if let ticketId = currentLandmark.appealTicketId?.trimmingCharacters(in: .whitespacesAndNewlines), !ticketId.isEmpty {
+                ticketSuffix = " (Ref: \(ticketId))"
+            } else {
+                ticketSuffix = ""
+            }
+            return (.orange, "clock.badge.questionmark", "Under Manual Review", "Our team is reviewing your appeal\(ticketSuffix). Your landmark token remains on hold until a decision is made.")
+        } else if container.isLandmarkProcessingNewData(currentLandmark) {
             return (.cyan, "arrow.triangle.2.circlepath.circle.fill", "Processing New Data", "We are uploading and analyzing your new media to calculate your updated frame count.")
         } else if status == "NEEDS_MORE_MEDIA" {
-            return (.red, "exclamationmark.triangle.fill", landmark.displayStatus, "Not enough video data to train. Please record more media below.")
+            return (.red, "exclamationmark.triangle.fill", currentLandmark.displayStatus, "Not enough video data to train. Please record more media below.")
         } else if isProcessing || ["PREPARING_DATA", "PENDING_TRAINING", "TRAINING_MODEL", "OPTIMIZING_MODEL"].contains(status) {
             let bannerColor: Color
             switch status {
@@ -906,12 +950,223 @@ struct BusinessLandmarkDetailView: View {
             case "OPTIMIZING_MODEL": bannerColor = .blue
             default: bannerColor = .orange
             }
-            return (bannerColor, "hourglass.circle.fill", landmark.displayStatus, "Your landmark is currently in progress of being trained. Training is done overnight starting at 7 PM EST.")
+            return (bannerColor, "hourglass.circle.fill", currentLandmark.displayStatus, "Your landmark is currently in progress of being trained. Training is done overnight starting at 7 PM EST.")
         } else if displayedIsActive {
             return (.green, "checkmark.shield.fill", "ACTIVE", "Your landmark is trained and able to be detected by users.")
         } else {
             return (.secondary, "pause.circle.fill", "INACTIVE", "This landmark is currently disabled and cannot be detected.")
         }
+    }
+
+    @ViewBuilder
+    private var moderationActionCard: some View {
+        let reviewCompleted = currentLandmark.isRejected && currentLandmark.hasExhaustedAppeal
+        let wasRefunded = currentLandmark.tokenHoldStatus?.uppercased() == "REFUNDED"
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: currentLandmark.isAppealPending ? "checkmark.seal.fill" : (reviewCompleted ? "lock.shield.fill" : "info.circle.fill"))
+                    .foregroundStyle(currentLandmark.isAppealPending ? .orange : .red)
+                Text(currentLandmark.isAppealPending ? "Manual Review Submitted" : (reviewCompleted ? "Manual Review Completed" : "What Happens Next"))
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+            }
+
+            if reviewCompleted {
+                Text(
+                    (wasRefunded ? "Your landmark token has been refunded. " : "")
+                    + "Only one manual review is allowed per landmark. If you still need assistance, email looksee.support@informationoutpost.com or open Help & Support in Settings."
+                )
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Your landmark token is on hold while this is unresolved. If you request a manual review and our team approves it, training will resume automatically at no extra cost.")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let appealMessage = currentLandmark.appealMessage, !appealMessage.isEmpty, currentLandmark.isAppealPending {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Your Note:")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    Text(appealMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .tertiarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            if let appealSuccessMessage {
+                Text(appealSuccessMessage)
+                    .font(.footnote.bold())
+                    .foregroundStyle(.green)
+            }
+
+            if currentLandmark.isRejected {
+                HStack(spacing: 12) {
+                    if reviewCompleted {
+                        if let mailURL = URL(string: "mailto:looksee.support@informationoutpost.com?subject=Landmark%20Review%20Follow-Up%20(\(currentLandmark.landmarkId))") {
+                            Link(destination: mailURL) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "envelope.fill")
+                                    Text("Email Support")
+                                        .fontWeight(.bold)
+                                }
+                                .font(.system(size: 14, design: .rounded))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(primaryColor)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                        }
+                    } else {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            appealErrorMessage = nil
+                            appealDraftMessage = ""
+                            isShowingAppealSheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "envelope.badge.shield.half.filled")
+                                Text("Request Review")
+                                    .fontWeight(.bold)
+                            }
+                            .font(.system(size: 14, design: .rounded))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(Color.orange)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    }
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        deleteConfirmationText = ""
+                        deleteErrorMessage = nil
+                        isShowingDeleteLandmarkSheet = true
+                    } label: {
+                        Text("Remove")
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundStyle(.red)
+                            .padding(.vertical, 11)
+                            .padding(.horizontal, 18)
+                            .background(Color.red.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal)
+    }
+
+    private var appealReviewSheet: some View {
+        NavigationStack {
+            Form {
+                Section("Why It Was Rejected") {
+                    Text(currentLandmark.rejectionReason ?? "Not approved by automated screening.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section(
+                    header: Text("Tell Us Why This Should Be Approved"),
+                    footer: Text("Include details like proof of ownership, what the storefront/sign shows, or why this is separate from nearby businesses. Your token stays on hold until reviewed.")
+                ) {
+                    TextEditor(text: $appealDraftMessage)
+                        .frame(minHeight: 130)
+                }
+
+                if let appealErrorMessage {
+                    Section {
+                        Text(appealErrorMessage)
+                            .font(.footnote.bold())
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("Request Manual Review")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        isShowingAppealSheet = false
+                    }
+                    .disabled(isSubmittingAppeal)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isSubmittingAppeal ? "Sending..." : "Submit") {
+                        Task { await submitAppeal() }
+                    }
+                    .disabled(isSubmittingAppeal || appealDraftMessage.trimmingCharacters(in: .whitespacesAndNewlines).count < 5)
+                }
+            }
+        }
+    }
+
+    private func submitAppeal() async {
+        let trimmed = appealDraftMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 5 else {
+            appealErrorMessage = "Please enter a brief explanation (at least 5 characters)."
+            return
+        }
+        isSubmittingAppeal = true
+        appealErrorMessage = nil
+        do {
+            let res = try await BusinessLandmarkService.shared.submitLandmarkAppeal(
+                landmarkId: currentLandmark.landmarkId,
+                message: trimmed
+            )
+            let updated = BusinessLandmark(
+                landmarkId: currentLandmark.landmarkId,
+                label: currentLandmark.label,
+                displayName: currentLandmark.displayName,
+                shortDescription: currentLandmark.shortDescription,
+                websiteUrl: currentLandmark.websiteUrl,
+                thumbnailUrl: currentLandmark.thumbnailUrl,
+                latitude: currentLandmark.latitude,
+                longitude: currentLandmark.longitude,
+                promotion: currentLandmark.promotion,
+                promotionEnabled: currentLandmark.promotionEnabled,
+                isActive: false,
+                isVisibleOnMap: false,
+                isTrained: currentLandmark.isTrained,
+                userEmail: currentLandmark.userEmail,
+                ownerUserId: currentLandmark.ownerUserId,
+                createdByUserId: currentLandmark.createdByUserId,
+                createdAt: currentLandmark.createdAt,
+                updatedAt: currentLandmark.updatedAt,
+                ownershipUpdatedAt: currentLandmark.ownershipUpdatedAt,
+                status: res.status ?? "APPEAL_PENDING",
+                cleanFrameCount: currentLandmark.cleanFrameCount,
+                requiredFrames: currentLandmark.requiredFrames,
+                secondsNeeded: currentLandmark.secondsNeeded,
+                rejectionReason: currentLandmark.rejectionReason,
+                rejectionCategory: currentLandmark.rejectionCategory,
+                rejectedAt: currentLandmark.rejectedAt,
+                appealStatus: res.appealStatus ?? "PENDING",
+                appealMessage: trimmed,
+                appealTicketId: res.ticketId,
+                appealSubmittedAt: Int(Date().timeIntervalSince1970),
+                tokenHoldStatus: res.tokenHoldStatus ?? currentLandmark.tokenHoldStatus ?? "HELD"
+            )
+            currentLandmark = updated
+            onLandmarkUpdated(updated)
+            appealSuccessMessage = res.message ?? "Your manual review request has been submitted."
+            isShowingAppealSheet = false
+        } catch {
+            appealErrorMessage = sanitizedErrorMessage(error) ?? "Could not submit your review request. Please try again."
+        }
+        isSubmittingAppeal = false
     }
 
     private func sectionTitle(_ title: String) -> some View {
@@ -1326,8 +1581,10 @@ struct BusinessLandmarkDetailView: View {
                         VariableContainer.shared.setLandmarkState(
                             landmarkId: landmark.landmarkId,
                             isActive: displayedIsActive,
-                            isVisibleOnMap: displayedIsActive && displayedIsVisibleOnMap
+                            isVisibleOnMap: displayedIsActive && displayedIsVisibleOnMap,
+                            markLocallyModified: false
                         )
+                        NotificationCenter.default.post(name: Notification.Name("RefreshBusinessLandmarks"), object: nil)
                     }
 
                     onLandmarkUpdated(updatedLandmark)
@@ -1757,9 +2014,11 @@ struct BusinessLandmarkDetailView: View {
             VariableContainer.shared.setLandmarkState(
                 landmarkId: landmark.landmarkId,
                 isActive: displayedIsActive,
-                isVisibleOnMap: displayedIsVisibleOnMap
+                isVisibleOnMap: displayedIsVisibleOnMap,
+                markLocallyModified: false
             )
             onLandmarkUpdated(updatedLandmark)
+            NotificationCenter.default.post(name: Notification.Name("RefreshBusinessLandmarks"), object: nil)
             isSavingManagement = false
         } catch {
             managementErrorMessage = sanitizedErrorMessage(error)
@@ -2289,6 +2548,35 @@ private enum MediaSelectionError: LocalizedError {
             return "Could not verify the selected video's duration."
         case .videoExceedsMaximumDuration(let actualDuration, let allowedDuration):
             return "Gallery videos must be \(Int(allowedDuration)) seconds or shorter. This video is approximately \(Int(ceil(actualDuration))) seconds."
+        }
+    }
+}
+
+private struct RedGreenToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 12) {
+            configuration.label
+            Spacer(minLength: 8)
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                    configuration.isOn.toggle()
+                }
+            } label: {
+                ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                    Capsule()
+                        .fill(configuration.isOn ? Color.green : Color.red)
+                        .frame(width: 51, height: 31)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 27, height: 27)
+                        .shadow(color: .black.opacity(0.18), radius: 2, x: 0, y: 1)
+                        .padding(2)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(configuration.isOn ? "On" : "Off")
         }
     }
 }

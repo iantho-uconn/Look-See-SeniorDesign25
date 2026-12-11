@@ -1,7 +1,9 @@
 package looksee.angelll.com.uifiles
 
 import android.content.Context
+import android.location.Address
 import android.location.Geocoder
+import android.os.Build
 import android.util.Log
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
@@ -23,25 +25,61 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import java.util.Locale
+import kotlin.coroutines.resume
 import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import looksee.angelll.com.detection.*
 import looksee.angelll.com.models.*
 import looksee.angelll.com.services.*
 
-private suspend fun getCityName(context: Context, lat: Double, lon: Double): String? = withContext(Dispatchers.IO) {
+private fun formatCityFromAddress(address: Address?): String? {
+    if (address == null) return null
+    val city = address.locality.orEmpty().trim()
+    val state = address.adminArea.orEmpty().trim()
+    return when {
+        city.isNotEmpty() && state.isNotEmpty() -> "$city, $state"
+        city.isNotEmpty() -> city
+        state.isNotEmpty() -> state
+        else -> null
+    }
+}
+
+private suspend fun getCityName(context: Context, lat: Double, lon: Double): String = withContext(Dispatchers.IO) {
     try {
-        val geocoder = Geocoder(context, Locale.getDefault())
-        val addresses = geocoder.getFromLocation(lat, lon, 1)
-        if (!addresses.isNullOrEmpty()) {
-            val city = addresses[0].locality ?: ""
-            val state = addresses[0].adminArea ?: ""
-            if (city.isNotEmpty() && state.isNotEmpty()) return@withContext "$city, $state"
-            if (city.isNotEmpty() || state.isNotEmpty()) return@withContext city.ifEmpty { state }
+        if (Geocoder.isPresent()) {
+            val geocoder = Geocoder(context, Locale.getDefault())
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                suspendCancellableCoroutine { continuation ->
+                    geocoder.getFromLocation(
+                        lat,
+                        lon,
+                        1,
+                        object : Geocoder.GeocodeListener {
+                            override fun onGeocode(addresses: MutableList<Address>) {
+                                if (continuation.isActive) {
+                                    continuation.resume(formatCityFromAddress(addresses.firstOrNull()))
+                                }
+                            }
+
+                            override fun onError(errorMessage: String?) {
+                                if (continuation.isActive) {
+                                    continuation.resume(null)
+                                }
+                            }
+                        }
+                    )
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                formatCityFromAddress(geocoder.getFromLocation(lat, lon, 1)?.firstOrNull())
+            }
+            if (!resolved.isNullOrBlank()) return@withContext resolved
         }
     } catch (e: Exception) {
         Log.e("Geocoder", "Error: ${e.message}")
@@ -107,33 +145,69 @@ fun LandmarkScan(
         }
     }
 
-    fun fetchLiveLandmarkInfo(landmarkId: String, lat: Double, lon: Double, label: String) {
+    fun fetchLiveInfoAndLogScan(
+        landmarkId: String,
+        lat: Double,
+        lon: Double,
+        label: String,
+        cachedImageFallback: String
+    ) {
         liveInfoFetchJob?.cancel()
         liveInfoFetchJob = coroutineScope.launch {
             try {
                 val liveInfo = LiveLandmarkInfoService(context).fetchLiveInfo(landmarkId, 2.5)
-                if (infoView.landmarkId == landmarkId) {
-                    val remainsActive = applyLiveInfo(liveInfo, landmarkId, infoView)
-                    if (!remainsActive) {
-                        detector.pruneInactiveDetections()
-                        return@launch
-                    }
-
-                    val realAddress = liveInfo.merchantAddress?.takeIf { it.isNotBlank() }
-                    if (realAddress != null && vm != null && vm.hasActiveSubscription) {
-                        vm.logScanHistory(
-                            landmarkId = landmarkId,
-                            label = liveInfo.label.ifBlank { label },
-                            displayName = liveInfo.displayName,
-                            location = realAddress,
-                            latitude = lat,
-                            longitude = lon,
-                            imageUrl = liveInfo.merchantLogoUrl?.takeIf { it.isNotBlank() } ?: infoView.merchantLogoUrl.takeIf { it.isNotBlank() } ?: liveInfo.activePromotion?.imageUrl?.takeIf { it.isNotBlank() } ?: infoView.promoImageUrl.takeIf { it.isNotBlank() } ?: ""
-                        )
-                    }
+                val remainsActive = if (infoView.landmarkId == landmarkId) {
+                    applyLiveInfo(liveInfo, landmarkId, infoView)
+                } else {
+                    liveInfo.isActive || (infoView.isLocallyModified(landmarkId) && !VariableContainer.isLandmarkInactive(landmarkId))
                 }
+
+                if (!remainsActive) {
+                    detector.pruneInactiveDetections()
+                    return@launch
+                }
+
+                if (vm != null && vm.hasActiveSubscription) {
+                    val resolvedLat = liveInfo.latitude ?: lat
+                    val resolvedLon = liveInfo.longitude ?: lon
+                    val locationText = liveInfo.merchantAddress?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: getCityName(context, resolvedLat, resolvedLon)
+                    val resolvedThumbnail = liveInfo.resolvedThumbnailUrl
+                    val fallbackImage = resolvedThumbnail
+                        ?: liveInfo.merchantLogoUrl?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: infoView.merchantLogoUrl.trim().takeIf { it.isNotEmpty() }
+                        ?: liveInfo.activePromotion?.imageUrl?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: infoView.promoImageUrl.trim().takeIf { it.isNotEmpty() }
+                        ?: cachedImageFallback
+
+                    vm.logScanHistory(
+                        landmarkId = landmarkId,
+                        label = liveInfo.label.ifBlank { label },
+                        displayName = liveInfo.displayName?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: VariableContainer.getDisplayName(landmarkId),
+                        location = locationText,
+                        latitude = resolvedLat,
+                        longitude = resolvedLon,
+                        imageUrl = fallbackImage,
+                        thumbnailUrl = resolvedThumbnail
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("LandmarkScan", "Live info unavailable: ${e.message}")
+                if (vm != null && vm.hasActiveSubscription) {
+                    val locationFallback = getCityName(context, lat, lon)
+                    vm.logScanHistory(
+                        landmarkId = landmarkId,
+                        label = label,
+                        displayName = VariableContainer.getDisplayName(landmarkId),
+                        location = locationFallback,
+                        latitude = lat,
+                        longitude = lon,
+                        imageUrl = cachedImageFallback
+                    )
+                }
             }
         }
     }
@@ -180,30 +254,35 @@ fun LandmarkScan(
 
         if (!infoView.infoView) return
 
-        val lat = entry.latitude
-        val lon = entry.longitude
+        val overrideCoords = VariableContainer.getCoordinates(landmarkId)
+        val lat = overrideCoords?.first ?: entry.latitude
+        val lon = overrideCoords?.second ?: entry.longitude
         val displayLabel = detection.displayLabel()
-        val lId = entry.landmarkId
-        val cachedImg = infoView.merchantLogoUrl
+        val cachedImg = infoView.merchantLogoUrl.trim().takeIf { it.isNotEmpty() }
+            ?: infoView.promoImageUrl.trim().takeIf { it.isNotEmpty() }
+            ?: ""
 
-        if (vm != null && vm.hasActiveSubscription) {
+        if (landmarkId.isNotEmpty()) {
+            fetchLiveInfoAndLogScan(
+                landmarkId = landmarkId,
+                lat = lat,
+                lon = lon,
+                label = displayLabel,
+                cachedImageFallback = cachedImg
+            )
+        } else if (vm != null && vm.hasActiveSubscription) {
             coroutineScope.launch {
-                val locationFallback = getCityName(context, lat, lon) ?: "Current Location"
-
+                val locationFallback = getCityName(context, lat, lon)
                 vm.logScanHistory(
-                    landmarkId = lId,
+                    landmarkId = entry.landmarkId,
                     label = displayLabel,
-                    displayName = VariableContainer.getDisplayName(lId),
+                    displayName = null,
                     location = locationFallback,
                     latitude = lat,
                     longitude = lon,
-                    imageUrl = cachedImg.takeIf { it.isNotBlank() } ?: infoView.promoImageUrl.takeIf { it.isNotBlank() } ?: ""
+                    imageUrl = cachedImg
                 )
             }
-        }
-
-        if (landmarkId.isNotEmpty()) {
-            fetchLiveLandmarkInfo(landmarkId, lat, lon, displayLabel)
         }
     }
 
@@ -225,6 +304,10 @@ fun LandmarkScan(
                             radiusMeters = 50_000_000.0,
                             limit = 200
                         )
+                        val syncedItems = statusSyncService.items.value
+                        if (syncedItems.isNotEmpty()) {
+                            infoView.allLandmarks = syncedItems
+                        }
                         detector.pruneInactiveDetections()
                     }
                 }
@@ -251,7 +334,7 @@ fun LandmarkScan(
                 launch {
                     try {
                         val liveInfo = LiveLandmarkInfoService(context).fetchLiveInfo(landmarkId, 2.5)
-                        if (liveInfo.isActive == false) {
+                        if (!liveInfo.isActive) {
                             infoView.setLandmarkState(landmarkId = landmarkId, isActive = false, isVisibleOnMap = false)
                             detector.pruneInactiveDetections()
                         }
@@ -347,15 +430,25 @@ private fun applyLiveInfo(
     landmarkId: String,
     infoView: VariableContainer
 ): Boolean {
-    if (!liveInfo.displayName.isNullOrBlank()) {
-        infoView.landmarkName = liveInfo.displayName
+    val resolvedName = liveInfo.displayName?.trim()?.takeIf { it.isNotEmpty() }
+    if (resolvedName != null) {
+        infoView.setDisplayName(landmarkId, resolvedName)
+        infoView.landmarkName = resolvedName
     } else if (liveInfo.label.isNotBlank()) {
         infoView.landmarkName = liveInfo.label
     }
     if (liveInfo.shortDescription.isNotBlank()) infoView.landmarkDescription = liveInfo.shortDescription
     infoView.landmarkWebsiteUrl = liveInfo.websiteUrl ?: ""
+    infoView.landmarkThumbnailUrl = liveInfo.resolvedThumbnailUrl.orEmpty()
 
-    if (liveInfo.isActive == false) {
+    liveInfo.merchantName?.trim()?.takeIf { it.isNotEmpty() }?.let { infoView.merchantName = it }
+    liveInfo.merchantBio?.trim()?.takeIf { it.isNotEmpty() }?.let { infoView.merchantBio = it }
+    liveInfo.merchantPhone?.trim()?.takeIf { it.isNotEmpty() }?.let { infoView.merchantPhone = it }
+    liveInfo.merchantWebsite?.trim()?.takeIf { it.isNotEmpty() }?.let { infoView.merchantWebsite = it }
+    liveInfo.merchantAddress?.trim()?.takeIf { it.isNotEmpty() }?.let { infoView.merchantAddress = it }
+    liveInfo.merchantLogoUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { infoView.merchantLogoUrl = it }
+
+    if (!liveInfo.isActive) {
         if (!infoView.isLocallyModified(landmarkId) || VariableContainer.isLandmarkInactive(landmarkId)) {
             infoView.setLandmarkState(landmarkId = landmarkId, isActive = false, isVisibleOnMap = false)
             infoView.dismissLandmark()

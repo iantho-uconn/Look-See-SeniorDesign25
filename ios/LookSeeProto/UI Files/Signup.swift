@@ -103,38 +103,15 @@ struct Signup: View {
 
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Password").font(.caption).foregroundStyle(Color.white.opacity(0.9))
-                                HStack(spacing: 10) {
-                                    Group {
-                                        if isPasswordVisible {
-                                            TextField(
-                                                "Password",
-                                                text: $password,
-                                                prompt: Text("Enter your password").foregroundStyle(Color.white.opacity(0.6))
-                                            )
-                                        } else {
-                                            SecureField(
-                                                "Password",
-                                                text: $password,
-                                                prompt: Text("••••••••").foregroundStyle(Color.white.opacity(0.6))
-                                            )
-                                        }
-                                    }
-                                    .textContentType(.newPassword)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled(true)
-
-                                    Button {
-                                        isPasswordVisible.toggle()
-                                    } label: {
-                                        Image(systemName: isPasswordVisible ? "eye.slash.fill" : "eye.fill")
-                                            .foregroundStyle(Color.white.opacity(0.75))
-                                            .frame(width: 24, height: 24)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(isPasswordVisible ? "Hide password" : "Show password")
-                                }
-                                    .padding(14).background(Color(red: 0.18, green: 0.18, blue: 0.24)).foregroundStyle(.white).cornerRadius(12)
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.22, green: 0.49, blue: 1.00).opacity(0.3), lineWidth: 0.5)).colorScheme(.dark)
+                                SignupRevealablePasswordField(
+                                    title: "Password",
+                                    plainPrompt: "Enter your password",
+                                    securePrompt: "••••••••",
+                                    text: $password,
+                                    isVisible: $isPasswordVisible,
+                                    hideLabel: "Hide password",
+                                    showLabel: "Show password"
+                                )
                                 
                                 if !password.isEmpty && !isValidPassword(password) {
                                     Text("Requires 8+ chars, 1 uppercase, 1 lowercase, 1 number, and 1 special char.")
@@ -144,38 +121,15 @@ struct Signup: View {
 
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Confirm Password").font(.caption).foregroundStyle(Color.white.opacity(0.9))
-                                HStack(spacing: 10) {
-                                    Group {
-                                        if isConfirmPasswordVisible {
-                                            TextField(
-                                                "Confirm Password",
-                                                text: $confirmPassword,
-                                                prompt: Text("Retype your password").foregroundStyle(Color.white.opacity(0.6))
-                                            )
-                                        } else {
-                                            SecureField(
-                                                "Confirm Password",
-                                                text: $confirmPassword,
-                                                prompt: Text("Retype your password").foregroundStyle(Color.white.opacity(0.6))
-                                            )
-                                        }
-                                    }
-                                    .textContentType(.newPassword)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled(true)
-
-                                    Button {
-                                        isConfirmPasswordVisible.toggle()
-                                    } label: {
-                                        Image(systemName: isConfirmPasswordVisible ? "eye.slash.fill" : "eye.fill")
-                                            .foregroundStyle(Color.white.opacity(0.75))
-                                            .frame(width: 24, height: 24)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(isConfirmPasswordVisible ? "Hide confirmation password" : "Show confirmation password")
-                                }
-                                    .padding(14).background(Color(red: 0.18, green: 0.18, blue: 0.24)).foregroundStyle(.white).cornerRadius(12)
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.22, green: 0.49, blue: 1.00).opacity(0.3), lineWidth: 0.5)).colorScheme(.dark)
+                                SignupRevealablePasswordField(
+                                    title: "Confirm Password",
+                                    plainPrompt: "Retype your password",
+                                    securePrompt: "Retype your password",
+                                    text: $confirmPassword,
+                                    isVisible: $isConfirmPasswordVisible,
+                                    hideLabel: "Hide confirmation password",
+                                    showLabel: "Show confirmation password"
+                                )
 
                                 if !confirmPassword.isEmpty && password != confirmPassword {
                                     Text("Passwords do not match.")
@@ -281,10 +235,46 @@ struct Signup: View {
                     message = "Code sent! Please check your email."
                 }
             } catch {
-                message = error.localizedDescription
+                message = friendlySignUpMessage(for: error)
             }
             isLoading = false
         }
+    }
+
+    private func friendlySignUpMessage(for error: Error) -> String {
+        let combined = "\(error.localizedDescription) \(String(describing: error))".lowercased()
+
+        if combined.contains("disposable") || combined.contains("temporary email") {
+            return "Temporary or disposable email addresses aren't allowed. Please use a permanent email address."
+        }
+
+        if combined.contains("valid email") || combined.contains("invalid email") {
+            return "Please enter a valid email address."
+        }
+
+        if combined.contains("usernameexists") || combined.contains("already exists") {
+            return "An account with this email already exists. Please sign in instead."
+        }
+
+        if combined.contains("invalidpassword") || combined.contains("password did not conform") {
+            return "Password must be at least 8 characters with uppercase, lowercase, a number, and a special character."
+        }
+
+        if combined.contains("limitexceeded") || combined.contains("toomanyrequests") {
+            return "Too many attempts. Please wait a moment and try again."
+        }
+
+        if let authError = error as? AuthError {
+            var msg = authError.errorDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let range = msg.range(of: "PreSignUp failed with error ", options: .caseInsensitive) {
+                msg = String(msg[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if !msg.isEmpty && !msg.lowercased().contains("autherror") && !msg.lowercased().contains("operation couldn") {
+                return msg
+            }
+        }
+
+        return "Could not create your account right now. Please check your details and try again."
     }
     
     func verifyCode() {
@@ -347,5 +337,78 @@ struct Signup: View {
 
         try? await Task.sleep(nanoseconds: 650_000_000)
         onSignupSuccess(sanitizedEmail, isBusinessAccount)
+    }
+}
+
+
+private struct SignupRevealablePasswordField: View {
+    let title: String
+    let plainPrompt: String
+    let securePrompt: String
+    @Binding var text: String
+    @Binding var isVisible: Bool
+    let hideLabel: String
+    let showLabel: String
+    @FocusState private var activeField: Field?
+
+    private enum Field { case secure, plain }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack(alignment: .leading) {
+                TextField(
+                    title,
+                    text: $text,
+                    prompt: Text(plainPrompt).foregroundStyle(Color.white.opacity(0.6))
+                )
+                .focused($activeField, equals: .plain)
+                .textContentType(.newPassword)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+                .opacity(isVisible ? 1 : 0)
+                .allowsHitTesting(isVisible)
+
+                SecureField(
+                    title,
+                    text: $text,
+                    prompt: Text(securePrompt).foregroundStyle(Color.white.opacity(0.6))
+                )
+                .focused($activeField, equals: .secure)
+                .textContentType(.newPassword)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+                .opacity(isVisible ? 0 : 1)
+                .allowsHitTesting(!isVisible)
+            }
+            .frame(height: 22)
+
+            Button {
+                let wasFocused = (activeField != nil)
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    isVisible.toggle()
+                    if wasFocused {
+                        activeField = isVisible ? .plain : .secure
+                    }
+                }
+            } label: {
+                Image(systemName: isVisible ? "eye.slash.fill" : "eye.fill")
+                    .foregroundStyle(Color.white.opacity(0.75))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isVisible ? hideLabel : showLabel)
+        }
+        .padding(14)
+        .background(Color(red: 0.18, green: 0.18, blue: 0.24))
+        .foregroundStyle(.white)
+        .cornerRadius(12)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color(red: 0.22, green: 0.49, blue: 1.00).opacity(0.3), lineWidth: 0.5)
+        )
+        .colorScheme(.dark)
     }
 }

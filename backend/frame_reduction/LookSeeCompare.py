@@ -8,8 +8,11 @@ import decimal
 import uuid
 import math
 import time
+import re
 
 from boto3.dynamodb.types import TypeSerializer
+from botocore.config import Config
+from concurrent.futures import ThreadPoolExecutor
 from botocore.exceptions import ClientError
 
 
@@ -20,11 +23,17 @@ class DecimalEncoder(json.JSONEncoder):
         return super(DecimalEncoder, self).default(obj)
 
 
-s3_client = boto3.client("s3")
+s3_client = boto3.client("s3", config=Config(max_pool_connections=64))
 dynamodb = boto3.resource("dynamodb")
 sqs_client = boto3.client("sqs")
 sns_client = boto3.client("sns", region_name=os.environ.get("AWS_REGION", "us-east-1"))
 bedrock_client = boto3.client("bedrock-runtime", region_name=os.environ.get("AWS_REGION", "us-east-1"))
+moderation_bedrock_client = boto3.client(
+    "bedrock-runtime",
+    region_name=os.environ.get("AWS_REGION", "us-east-1"),
+    config=Config(connect_timeout=5, read_timeout=25, retries={"max_attempts": 1}),
+)
+lambda_client = boto3.client("lambda", region_name=os.environ.get("AWS_REGION", "us-east-1"))
 
 QUEUE_URL = os.environ.get("QUEUE_URL")
 DELETIONS_TABLE = os.environ.get("DELETIONS_TABLE", "LookSeeLandmarkDeletions")
@@ -48,7 +57,7 @@ def _sanitize_dataset_class_name(label, fallback="Unknown"):
 
 
 def send_push_notification(user_id, title, body, custom_data=None):
-    """Looks up the user's pushEndpointArn in LookSeeUsers and fires an APNs notification via SNS."""
+    """Looks up the user's pushEndpointArn in LookSeeUsers and fires an APNs or FCM notification via SNS."""
     if not user_id:
         print("Cannot send push notification: user_id is missing.")
         return
@@ -75,14 +84,41 @@ def send_push_notification(user_id, title, body, custom_data=None):
         if custom_data:
             apns_payload.update(custom_data)
 
+        fcm_data = {"title": str(title), "body": str(body)}
+        if custom_data:
+            for k, v in custom_data.items():
+                if v is not None:
+                    fcm_data[str(k)] = str(v)
+
+        gcm_payload = {
+            "fcmV1Message": {
+                "message": {
+                    "notification": {
+                        "title": str(title),
+                        "body": str(body),
+                    },
+                    "android": {
+                        "priority": "HIGH",
+                        "notification": {
+                            "channel_id": "looksee_push_notifications",
+                            "sound": "default",
+                        },
+                    },
+                    "data": fcm_data,
+                }
+            }
+        }
+
         apns_json = json.dumps(apns_payload)
+        gcm_json = json.dumps(gcm_payload)
         sns_client.publish(
             TargetArn=endpoint_arn,
             MessageStructure="json",
             Message=json.dumps({
-                "default": body,
+                "default": str(body),
                 "APNS": apns_json,
                 "APNS_SANDBOX": apns_json,
+                "GCM": gcm_json,
             }),
         )
         print(f"Sent push notification to user {user_id}: {title}")
@@ -152,6 +188,8 @@ class ProcessingGuard:
             raise ProcessingStopped("landmark_missing")
         if "deletionStatus" in landmark or landmark.get("status") in ("DELETING", "DELETED"):
             raise ProcessingStopped("deletion_requested")
+        if landmark.get("status") in ("REJECTED", "APPEAL_PENDING"):
+            raise ProcessingStopped("moderation_blocked")
         self.landmark_item = landmark
 
         current = dynamodb.Table(SUBMISSIONS_TABLE).get_item(
@@ -318,6 +356,7 @@ def process_video(input_bucket, video_key, output_bucket, folder_path, file_pref
     previous_frame, frame_index = None, 0
     saved_count = 0
     first_saved_key = None
+    saved_keys = []
 
     try:
         while True:
@@ -345,6 +384,7 @@ def process_video(input_bucket, video_key, output_bucket, folder_path, file_pref
                 uploaded_key = save_and_upload(frame, output_bucket, folder_path, frame_index, file_prefix, guard)
                 if first_saved_key is None:
                     first_saved_key = uploaded_key
+                saved_keys.append(uploaded_key)
                 previous_frame = frame
                 saved_count += 1
 
@@ -354,7 +394,363 @@ def process_video(input_bucket, video_key, output_bucket, folder_path, file_pref
         cap.release()
         if os.path.exists(TEMP_VIDEO_PATH):
             os.remove(TEMP_VIDEO_PATH)
-    return saved_count, first_saved_key
+    return saved_count, first_saved_key, saved_keys
+
+
+
+
+# ---------------------------------------------------------------------------
+# AI JUNK / NSFW SCREENING & GPS + VISUAL DUPLICATE LANDMARK GATE
+# ---------------------------------------------------------------------------
+
+def _flag_enabled(env_name, default="true"):
+    return os.environ.get(env_name, default).strip().lower() != "false"
+
+
+def _haversine_meters(lat1, lon1, lat2, lon2):
+    r = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
+    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+
+
+def _parse_json_object(raw_text):
+    txt = str(raw_text or "").strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.DOTALL).strip()
+    s, e = txt.find("{"), txt.rfind("}")
+    if s != -1 and e != -1 and e > s:
+        return json.loads(txt[s:e + 1])
+    return {}
+
+
+def _normalize_jpeg_bytes(raw_bytes, max_width=640):
+    if not raw_bytes:
+        return None
+    if len(raw_bytes) <= 400_000 and raw_bytes.startswith(b"\xff\xd8\xff"):
+        return raw_bytes
+    arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if img is None:
+        return raw_bytes if raw_bytes.startswith(b"\xff\xd8\xff") else None
+    h, w = img.shape[:2]
+    if w > max_width and w > 0:
+        nh = max(1, int(h * (max_width / float(w))))
+        img = cv2.resize(img, (max_width, nh))
+    ok, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+    return enc.tobytes() if ok else None
+
+
+def _sample_keys(keys, max_samples=3):
+    if not keys:
+        return []
+    if len(keys) <= max_samples:
+        return list(keys)
+    idxs = [0, len(keys) // 2, len(keys) - 1]
+    seen, out = set(), []
+    for idx in idxs:
+        k = keys[idx]
+        if k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out
+
+
+def _load_sample_jpegs(bucket, keys, max_samples=3):
+    images = []
+    for key in _sample_keys(keys, max_samples=max_samples):
+        try:
+            raw = s3_client.get_object(Bucket=bucket, Key=key)["Body"].read()
+            norm = _normalize_jpeg_bytes(raw)
+            if norm:
+                images.append(norm)
+        except Exception as exc:
+            print(f"Moderation sample read skipped for {key}: {exc}")
+    return images
+
+
+def _run_vision_junk_check(sample_jpegs, label):
+    if not _flag_enabled("ENABLE_AI_MODERATION", "true") or not sample_jpegs:
+        return True, "", ""
+
+    model_id = os.environ.get("MODERATION_VISION_MODEL_ID", "amazon.nova-lite-v1:0")
+    prompt = (
+        f"You are a safety and quality screener for LookSee, a mobile app where local businesses "
+        f"and creators register physical landmarks (claimed name: '{label}').\n"
+        "Review these video frames and decide if the submission should be APPROVED or REJECTED.\n"
+        "REJECT (approved=false) ONLY if:\n"
+        "1. INAPPROPRIATE_MEDIA: shows poop/feces, bodily fluids, nudity, sexual content, gore, hate symbols, or graphic/offensive material.\n"
+        "2. JUNK_MEDIA: clearly NOT a real physical landmark/storefront/sign/monument/display/point-of-interest — "
+        "for example: a blank wall, ceiling, floor, pitch-black/pocket footage, random household trash, a close-up selfie/face, or completely unreadable blur.\n"
+        "APPROVE (approved=true) if the frames show a real building, storefront, shop sign, interior feature, mural, statue, boat/vehicle landmark, or recognizable physical object/location.\n"
+        'Respond with ONLY raw JSON: {"approved": true} OR '
+        '{"approved": false, "category": "INAPPROPRIATE_MEDIA"|"JUNK_MEDIA", "reason": "<one polite sentence explaining why to the user>"}'
+    )
+    content = [{"image": {"format": "jpeg", "source": {"bytes": b}}} for b in sample_jpegs[:3]]
+    content.append({"text": prompt})
+
+    try:
+        resp = moderation_bedrock_client.converse(
+            modelId=model_id,
+            messages=[{"role": "user", "content": content}],
+            inferenceConfig={"maxTokens": 140, "temperature": 0.0},
+        )
+        parsed = _parse_json_object(resp["output"]["message"]["content"][0]["text"])
+        if parsed and parsed.get("approved") is False:
+            cat = str(parsed.get("category") or "JUNK_MEDIA").strip().upper()
+            if cat not in ("INAPPROPRIATE_MEDIA", "JUNK_MEDIA"):
+                cat = "JUNK_MEDIA"
+            reason = str(parsed.get("reason") or "").strip()
+            if not reason:
+                reason = (
+                    "The uploaded video contained inappropriate content."
+                    if cat == "INAPPROPRIATE_MEDIA"
+                    else "The uploaded video did not clearly show a valid physical landmark or storefront."
+                )
+            return False, cat, reason
+    except Exception as exc:
+        print(f"Vision junk check skipped (fail-open): {exc}")
+    return True, "", ""
+
+
+def _find_nearby_landmarks(landmark_id, lat, lng, radius_meters):
+    if lat is None or lng is None:
+        return []
+    candidates = []
+    table = dynamodb.Table(LANDMARKS_TABLE)
+    scan_kwargs = {
+        "ProjectionExpression": "landmarkId, ownerUserId, #l, displayName, #st, latitude, longitude, datasetClassName, deletionStatus",
+        "ExpressionAttributeNames": {"#l": "label", "#st": "status"},
+    }
+    last_key = None
+    while True:
+        if last_key:
+            scan_kwargs["ExclusiveStartKey"] = last_key
+        res = table.scan(**scan_kwargs)
+        for item in res.get("Items", []):
+            cid = str(item.get("landmarkId") or "")
+            if not cid or cid == str(landmark_id):
+                continue
+            if "deletionStatus" in item:
+                continue
+            st = str(item.get("status") or "").strip().upper()
+            if st in ("DELETED", "DELETING", "REJECTED", "APPEAL_PENDING", "NEEDS_MORE_MEDIA"):
+                continue
+            clat, clng = item.get("latitude"), item.get("longitude")
+            if clat is None or clng is None:
+                continue
+            try:
+                dist = _haversine_meters(float(lat), float(lng), float(clat), float(clng))
+            except Exception:
+                continue
+            if dist <= radius_meters:
+                item["_distanceMeters"] = round(dist, 1)
+                candidates.append(item)
+        last_key = res.get("LastEvaluatedKey")
+        if not last_key:
+            break
+    candidates.sort(key=lambda x: x["_distanceMeters"])
+    return candidates[:6]
+
+
+def _fetch_candidate_reference_jpeg(cand, output_bucket):
+    cid = str(cand.get("landmarkId") or "")
+    raw_lbl = str(cand.get("label") or cid)
+    cname = str(cand.get("datasetClassName") or "").strip() or _sanitize_dataset_class_name(raw_lbl, fallback=cid)
+    prefix = f"clean-frames/{cid}_{cname}/"
+    try:
+        resp = s3_client.list_objects_v2(Bucket=output_bucket, Prefix=prefix, MaxKeys=15)
+        for obj in resp.get("Contents", []):
+            k = obj.get("Key", "")
+            if k.lower().endswith((".jpg", ".jpeg", ".png")) and 0 < int(obj.get("Size", 0)) < 3_000_000:
+                raw = s3_client.get_object(Bucket=output_bucket, Key=k)["Body"].read()
+                norm = _normalize_jpeg_bytes(raw)
+                if norm:
+                    return norm
+    except Exception as exc:
+        print(f"Candidate frame lookup skipped for {cid}: {exc}")
+    return None
+
+
+def _run_gps_visual_duplicate_check(sample_jpegs, landmark_id, landmark_record, submission_item, output_bucket):
+    if not _flag_enabled("ENABLE_DUPLICATE_CHECK", "true") or not sample_jpegs:
+        return False, "", "", None
+
+    lat = landmark_record.get("latitude")
+    lng = landmark_record.get("longitude")
+    if lat is None or lng is None:
+        lat = submission_item.get("latitude")
+        lng = submission_item.get("longitude")
+    if lat is None or lng is None:
+        return False, "", "", None
+
+    radius = float(os.environ.get("DUPLICATE_RADIUS_METERS", "50"))
+    nearby = _find_nearby_landmarks(landmark_id, lat, lng, radius)
+    if not nearby:
+        return False, "", "", None
+
+    labeled_cands = []
+    for cand in nearby:
+        ref_jpeg = _fetch_candidate_reference_jpeg(cand, output_bucket)
+        if ref_jpeg:
+            labeled_cands.append((cand, ref_jpeg))
+    if not labeled_cands:
+        return False, "", "", None
+
+    model_id = os.environ.get("MODERATION_VISION_MODEL_ID", "amazon.nova-lite-v1:0")
+    print(f"Duplicate check: comparing {landmark_id} against {len(labeled_cands)} nearby landmark(s) 1-on-1...")
+    for cand, ref_jpeg in labeled_cands:
+        cname = str(cand.get("displayName") or cand.get("label") or "an existing landmark")
+        cid = str(cand.get("landmarkId") or "")
+        content = [{"text": "NEW SUBMISSION FRAMES (2 angles of the newly submitted landmark):"}]
+        for b in sample_jpegs[:2]:
+            content.append({"image": {"format": "jpeg", "source": {"bytes": b}}})
+        content.append({
+            "text": f"EXISTING NEARBY LANDMARK: '{cname}' ({cand['_distanceMeters']}m away):"
+        })
+        content.append({"image": {"format": "jpeg", "source": {"bytes": ref_jpeg}}})
+        content.append({
+            "text": (
+                "Compare the NEW SUBMISSION FRAMES against the EXISTING NEARBY LANDMARK above.\n"
+                "Decide if they show the EXACT SAME physical building, storefront, sign, object, or landmark "
+                "(even from a different angle, distance, or lighting).\n"
+                "DO NOT flag neighboring businesses in a strip mall, adjacent buildings, or different objects next door.\n"
+                "Only return is_duplicate=true if you are highly confident (confidence >= 0.80) it is the exact same subject.\n"
+                'Respond with ONLY raw JSON: {"is_duplicate": false} OR '
+                '{"is_duplicate": true, "confidence": 0.92, "reason": "<short factual reason>"}'
+            )
+        })
+        try:
+            resp = moderation_bedrock_client.converse(
+                modelId=model_id,
+                messages=[{"role": "user", "content": content}],
+                inferenceConfig={"maxTokens": 120, "temperature": 0.0},
+            )
+            raw_reply = resp["output"]["message"]["content"][0]["text"].strip()
+            parsed = _parse_json_object(raw_reply)
+            is_dup = bool(parsed and parsed.get("is_duplicate") is True)
+            conf = float(parsed.get("confidence", 0) or 0) if parsed else 0.0
+            print(f"Duplicate check vs {cid} ('{cname}', {cand['_distanceMeters']}m): is_duplicate={is_dup}, confidence={conf}")
+            if is_dup and conf >= 0.80:
+                reason = (
+                    f"This landmark appears to duplicate '{cname}', which is already registered at this location. "
+                    "If you are the rightful owner or this is a separate business, request a manual review."
+                )
+                dup_info = {
+                    "duplicateOfLandmarkId": cid,
+                    "duplicateOfLabel": cname,
+                    "duplicateOfOwnerUserId": str(cand.get("ownerUserId") or cand.get("userId") or ""),
+                    "duplicateOfOwnerEmail": str(cand.get("userEmail") or ""),
+                    "duplicateDistanceMeters": cand.get("_distanceMeters"),
+                    "duplicateConfidence": round(conf, 3),
+                }
+                return True, "DUPLICATE_LANDMARK", reason, dup_info
+        except Exception as exc:
+            print(f"GPS/Visual duplicate check skipped for {cid} (fail-open): {exc}")
+    return False, "", "", None
+
+
+def _archive_and_reject_submission(
+    output_bucket,
+    saved_keys,
+    landmark_id,
+    submission_id,
+    class_name,
+    item,
+    category,
+    reason,
+    duplicate_info=None,
+):
+    archive_prefix = f"moderation-archive/{landmark_id}/"
+    keys = [k for k in (saved_keys or []) if k]
+
+    def _copy_one(src_key):
+        fname = src_key.rsplit("/", 1)[-1]
+        dst_key = archive_prefix + fname
+        try:
+            s3_client.copy_object(
+                Bucket=output_bucket,
+                CopySource={"Bucket": output_bucket, "Key": src_key},
+                Key=dst_key,
+            )
+            return src_key
+        except Exception as exc:
+            print(f"Archive copy failed for {src_key}: {exc}")
+            return None
+
+    copied_keys = []
+    if keys:
+        with ThreadPoolExecutor(max_workers=32) as pool:
+            for res_key in pool.map(_copy_one, keys):
+                if res_key:
+                    copied_keys.append(res_key)
+
+    for i in range(0, len(copied_keys), 1000):
+        chunk = copied_keys[i : i + 1000]
+        try:
+            s3_client.delete_objects(
+                Bucket=output_bucket,
+                Delete={"Objects": [{"Key": k} for k in chunk], "Quiet": True},
+            )
+        except Exception as exc:
+            print(f"Archive batch delete failed for {len(chunk)} keys: {exc}")
+    archived_count = len(copied_keys)
+
+    archive_meta = item.copy()
+    archive_meta["class_name"] = class_name
+    archive_meta["datasetClassName"] = class_name
+    archive_meta["prompts"] = [class_name.replace("_", " ")]
+    archive_meta["submissionId"] = submission_id
+    archive_meta["landmarkId"] = landmark_id
+    try:
+        s3_client.put_object(
+            Bucket=output_bucket,
+            Key=archive_prefix + "metadata.json",
+            Body=json.dumps(archive_meta, cls=DecimalEncoder),
+            ContentType="application/json",
+        )
+    except Exception as exc:
+        print(f"Archive metadata write failed: {exc}")
+
+    try:
+        dynamodb.Table(LANDMARKS_TABLE).update_item(
+            Key={"landmarkId": landmark_id},
+            UpdateExpression="SET datasetClassName = if_not_exists(datasetClassName, :dcn), lastSubmissionId = :sid",
+            ExpressionAttributeValues={":dcn": class_name, ":sid": submission_id},
+        )
+    except Exception as exc:
+        print(f"Landmark metadata prep before reject failed: {exc}")
+
+    try:
+        dynamodb.Table(SUBMISSIONS_TABLE).update_item(
+            Key={"submissionId": submission_id},
+            UpdateExpression="SET processingStatus = :ps, moderationCategory = :mc, moderationReason = :mr",
+            ExpressionAttributeValues={":ps": "REJECTED", ":mc": category, ":mr": reason},
+        )
+    except Exception as exc:
+        print(f"Submission rejection status update failed: {exc}")
+
+    mod_fn = os.environ.get("MODERATION_LAMBDA_NAME", "LookSee-LandmarkModeration:prod")
+    payload = {
+        "adminAction": "REJECT",
+        "landmarkId": landmark_id,
+        "category": category,
+        "reason": reason,
+        "actor": "AI_PIPELINE",
+        "archivePrefix": archive_prefix,
+    }
+    if duplicate_info:
+        payload["duplicateInfo"] = duplicate_info
+    res = lambda_client.invoke(
+        FunctionName=mod_fn,
+        InvocationType="RequestResponse",
+        Payload=json.dumps(payload).encode("utf-8"),
+    )
+    out = json.loads(res["Payload"].read().decode("utf-8"))
+    print(f"AI Moderation REJECTED {landmark_id} ({category}, archived={archived_count}): {out}")
+    return out
 
 
 def process_object(input_bucket, video_key):
@@ -383,6 +779,7 @@ def process_object(input_bucket, video_key):
     file_prefix = f"{class_name}_{upload_hash}"
 
     reference_image_key = None
+    saved_keys = []
     if "/images/" in video_key:
         original_filename = video_key.split("/")[-1]
         target_filename = f"{file_prefix}__{original_filename}"
@@ -390,9 +787,10 @@ def process_object(input_bucket, video_key):
         s3_client.copy({"Bucket": input_bucket, "Key": video_key}, output_bucket, f"{folder_path}/{target_filename}")
         guard.check()
         reference_image_key = f"{folder_path}/{target_filename}"
+        saved_keys = [reference_image_key]
         new_saved_count = 1
     else:
-        new_saved_count, reference_image_key = process_video(
+        new_saved_count, reference_image_key, saved_keys = process_video(
             input_bucket, video_key, output_bucket, folder_path, file_prefix, guard
         )
 
@@ -400,6 +798,28 @@ def process_object(input_bucket, video_key):
 
     guard.check()
     landmark_record = guard.landmark_item or {}
+
+    # AI Junk/NSFW & GPS+Visual Duplicate Screening Gate (runs before Bedrock prompt gen & SQS)
+    if saved_keys and (_flag_enabled("ENABLE_AI_MODERATION", "true") or _flag_enabled("ENABLE_DUPLICATE_CHECK", "true")):
+        sample_jpegs = _load_sample_jpegs(output_bucket, saved_keys, max_samples=3)
+        approved, rej_cat, rej_reason = _run_vision_junk_check(sample_jpegs, raw_label)
+        if not approved:
+            _archive_and_reject_submission(
+                output_bucket, saved_keys, landmark_id, submission_id, class_name, item, rej_cat, rej_reason
+            )
+            return {"statusCode": 200, "body": f"Processing stopped. Status: REJECTED ({rej_cat})"}
+
+        already_trained_check = bool(landmark_record.get("isTrained")) or str(landmark_record.get("status", "")).strip().upper() == "ACTIVE"
+        if not already_trained_check:
+            is_dup, dup_cat, dup_reason, dup_info = _run_gps_visual_duplicate_check(
+                sample_jpegs[:2], landmark_id, landmark_record, item, output_bucket
+            )
+            if is_dup:
+                _archive_and_reject_submission(
+                    output_bucket, saved_keys, landmark_id, submission_id, class_name, item, dup_cat, dup_reason,
+                    duplicate_info=dup_info,
+                )
+                return {"statusCode": 200, "body": f"Processing stopped. Status: REJECTED ({dup_cat})"}
 
     # Preserve existing prompts stored on LookSeeLandmarks so retraining clips never overwrite prompts
     existing_prompts = landmark_record.get("prompts") or item.get("prompts")

@@ -1,5 +1,6 @@
 package looksee.angelll.com.uifiles
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -36,14 +37,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.net.URL
 import looksee.angelll.com.models.*
 import looksee.angelll.com.ui.theme.AppleBlue
 
 @Composable
-fun PopUp() {
+fun PopUp(userEmail: String? = null) {
     val infoView = remember { VariableContainer.shared }
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -61,6 +62,15 @@ fun PopUp() {
     val shouldShowPromotion = cleanedPromoName.isNotEmpty() &&
             cleanedPromoName != "No active promotion" &&
             cleanedPromoName != "Checking promotions..."
+
+    val resolvedUserEmail = remember(userEmail) {
+        userEmail?.trim()?.takeIf { it.isNotEmpty() }
+            ?: context.getSharedPreferences("LookSeePrefs", Context.MODE_PRIVATE)
+                .getString("lastKnownEmail", null)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            ?: "unknown@user.com"
+    }
 
     var showReportSheet by remember { mutableStateOf(false) }
 
@@ -301,7 +311,7 @@ fun PopUp() {
             landmarkId = infoView.landmarkId,
             landmarkLabel = infoView.landmarkName,
             reportedOwnerId = infoView.reportedOwnerId ?: "unknown",
-            userEmail = "unknown@user.com",
+            userEmail = resolvedUserEmail,
             onDismiss = { showReportSheet = false }
         )
     }

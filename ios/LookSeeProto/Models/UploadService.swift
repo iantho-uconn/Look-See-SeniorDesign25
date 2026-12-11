@@ -88,6 +88,23 @@ final class UploadService: ObservableObject {
             case .missingImageData: return String(localized: "The selected photo could not be prepared for upload.")
             case .badStatus(let code, let msg):
                 if code == 401 || code == 403 { return String(localized: "Backend Error (403): \(msg)") }
+                if code == 400 || code == 409 {
+                    let trimmed = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let data = trimmed.data(using: .utf8),
+                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let cleanMsg = (json["error"] as? String ?? json["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !cleanMsg.isEmpty {
+                        return cleanMsg
+                    }
+                    if !trimmed.isEmpty,
+                       trimmed.count <= 300,
+                       !trimmed.hasPrefix("<"),
+                       !trimmed.hasPrefix("{"),
+                       !trimmed.localizedCaseInsensitiveContains("<html"),
+                       !trimmed.localizedCaseInsensitiveContains("<!doctype") {
+                        return trimmed
+                    }
+                }
                 if code == 404 { return String(localized: "The upload service could not find the requested resource.") }
                 if code == 408 { return String(localized: "The upload request timed out. Please try again.") }
                 if code == 413 { return String(localized: "The selected media file is too large to upload.") }

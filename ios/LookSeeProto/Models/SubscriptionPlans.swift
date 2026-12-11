@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import DeviceCheck
 import StripePaymentSheet
 
 struct SubscriptionPlans: View {
@@ -550,6 +551,11 @@ struct SubscriptionPlans: View {
                 body["addOnCents"] = 0
                 body["tokenCount"] = 2
                 body["isFreeTrial"] = true
+                if DCDevice.current.isSupported {
+                    if let dcData = try? await DCDevice.current.generateToken() {
+                        body["appleDeviceCheckToken"] = dcData.base64EncodedString()
+                    }
+                }
             } else {
                 body["planYears"] = selectedPlan.years
                 body["planCents"] = selectedPlan.priceCents
@@ -611,14 +617,14 @@ struct SubscriptionPlans: View {
         }
     }
     
-    private func waitForWebhookConfirmation() async -> Bool {
+    private func waitForWebhookConfirmation() async -> (Bool, String?) {
         guard let orderId = checkoutOrderId,
               let url = URL(string: "https://d11vl3v9w133rh.cloudfront.net/checkout") else {
-            return false
+            return (false, nil)
         }
         for attempt in 0..<10 {
             let idToken = await vm.fetchIdToken()
-            guard !idToken.isEmpty else { return false }
+            guard !idToken.isEmpty else { return (false, nil) }
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -630,26 +636,31 @@ struct SubscriptionPlans: View {
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
                 if (response as? HTTPURLResponse)?.statusCode == 200,
-                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   json["confirmed"] as? Bool == true {
-                    await vm.fetchUserDetails()
-                    await vm.fetchUserUsageStats(force: true)
-                    await authState.resolveTier()
-                    await MainActor.run {
-                        if let cents = json["activePlanCents"] as? Int { vm.activePlanCents = cents }
-                        if let years = json["activePlanYears"] as? Int { vm.activePlanYears = years }
-                        if let trial = json["isFreeTrial"] as? Bool {
-                            UserDefaults.standard.set(trial, forKey: "isFreeTrial_\(vm.userEmail)")
-                        }
+                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if json["rejected"] as? Bool == true {
+                        let msg = (json["error"] as? String) ?? "Free trial already used with this card or email."
+                        return (false, msg)
                     }
-                    return true
+                    if json["confirmed"] as? Bool == true {
+                        await vm.fetchUserDetails()
+                        await vm.fetchUserUsageStats(force: true)
+                        await authState.resolveTier()
+                        await MainActor.run {
+                            if let cents = json["activePlanCents"] as? Int { vm.activePlanCents = cents }
+                            if let years = json["activePlanYears"] as? Int { vm.activePlanYears = years }
+                            if let trial = json["isFreeTrial"] as? Bool {
+                                UserDefaults.standard.set(trial, forKey: "isFreeTrial_\(vm.userEmail)")
+                            }
+                        }
+                        return (true, nil)
+                    }
                 }
             } catch {
                 // Ignore transient polling failure
             }
             if attempt < 9 { try? await Task.sleep(nanoseconds: 1_000_000_000) }
         }
-        return false
+        return (false, nil)
     }
 
     private func onPaymentCompletion(result: PaymentSheetResult) {
@@ -659,7 +670,7 @@ struct SubscriptionPlans: View {
             wasPaymentSuccessful = true
             
             Task {
-                let backendConfirmed = await waitForWebhookConfirmation()
+                let (backendConfirmed, rejectionMessage) = await waitForWebhookConfirmation()
                 
                 await MainActor.run {
                     if backendConfirmed {
@@ -672,6 +683,13 @@ struct SubscriptionPlans: View {
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { presenter.justPurchased = false }
                         
+                    } else if let rejectionMessage {
+                        wasPaymentSuccessful = false
+                        paymentStatusMessage = rejectionMessage
+                        currentOrderId = nil
+                        checkoutOrderId = nil
+                        isProcessing = false
+                        presenter.resumeCheckoutAction = nil
                     } else {
                         paymentStatusMessage = String(localized: "Checkout completed. LookSee is still confirming your purchase. Please check again shortly.")
                         isProcessing = false

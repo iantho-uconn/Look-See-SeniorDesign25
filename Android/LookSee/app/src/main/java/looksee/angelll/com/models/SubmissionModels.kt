@@ -40,9 +40,11 @@ data class InitSubmissionResponse(
     val submissionId: String,
     val uploadUrl: S3PresignedPost,
     val s3Key: String,
+    val thumbnailUploadUrl: BusinessMediaUploadTarget? = null,
+    val thumbnailS3Key: String? = null,
 )
 
-/** Request sent to /submissions/complete after the media PUT succeeds. */
+/** Request sent to /submissions/complete after the media upload succeeds. */
 data class CompleteSubmissionRequest(
     val submissionId: String,
     val s3Key: String,
@@ -56,6 +58,7 @@ data class CompleteSubmissionRequest(
     val latitude: Double?,
     val longitude: Double?,
     val horizontalAccuracy: Double?,
+    val thumbnailS3Key: String? = null,
 )
 
 /** Local result returned after a positive submission completes. */

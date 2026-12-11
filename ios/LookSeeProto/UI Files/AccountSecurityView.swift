@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UIKit
 import Amplify
 
 struct AccountSecurityView: View {
@@ -101,8 +102,9 @@ struct AccountSecurityView: View {
         } message: {
             Text("Are you sure you want to permanently delete your account? This cannot be undone.")
         }
+        .interactiveDismissDisabled(isDeleting)
+        .navigationBarBackButtonHidden(isDeleting)
         .overlay {
-            // 🚀 NEW: Loading screen to prevent accidental swipes while AWS deletes the profile
             if isDeleting {
                 ZStack {
                     Color.black.opacity(0.4).ignoresSafeArea()
@@ -144,25 +146,19 @@ struct AccountSecurityView: View {
         }
     }
     
-    // 🚀 NEW: The Zombie-Killer deletion logic
     private func deleteAccount() {
+        guard !isDeleting else { return }
         isDeleting = true
+        errorMessage = nil
         Task {
-            do {
-                try await Amplify.Auth.deleteUser()
-                
-                await MainActor.run {
+            let (success, message) = await vm.deleteAccount()
+            await MainActor.run {
+                isDeleting = false
+                if success {
                     vm.signOut(authState: authState)
-                    isDeleting = false
                     dismiss()
-                }
-            } catch {
-                print("Failed to delete user: \(error)")
-                // Even if AWS fails, force them out locally so they don't get stuck in zombie mode
-                await MainActor.run {
-                    vm.signOut(authState: authState)
-                    isDeleting = false
-                    dismiss()
+                } else {
+                    errorMessage = message ?? "Failed to delete account. Please try again."
                 }
             }
         }
@@ -199,11 +195,25 @@ private struct UpdateEmailView: View {
                         .keyboardType(.numberPad)
                         .textContentType(.oneTimeCode)
 
-                    Button("Verify Email") {
+                    Button {
                         Task {
                             await confirmEmailChange()
                         }
+                    } label: {
+                        Text("Verify Email")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(
+                                (isWorking || confirmationCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    ? Color.gray.opacity(0.45)
+                                    : Color(red: 0.22, green: 0.49, blue: 1.00)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, 4)
                     .disabled(
                         isWorking
                             || confirmationCode
@@ -211,11 +221,18 @@ private struct UpdateEmailView: View {
                                 .isEmpty
                     )
 
-                    Button("Resend Code") {
+                    Button {
                         Task {
                             await resendCode()
                         }
+                    } label: {
+                        Text("Resend Code")
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Color(red: 0.22, green: 0.49, blue: 1.00))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
                     }
+                    .buttonStyle(.plain)
                     .disabled(isWorking)
                 } else {
                     TextField("New email address", text: $newEmail)
@@ -224,11 +241,25 @@ private struct UpdateEmailView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled(true)
 
-                    Button("Send Verification Code") {
+                    Button {
                         Task {
                             await beginEmailChange()
                         }
+                    } label: {
+                        Text("Send Verification Code")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(
+                                (isWorking || newEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    ? Color.gray.opacity(0.45)
+                                    : Color(red: 0.22, green: 0.49, blue: 1.00)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, 4)
                     .disabled(
                         isWorking
                             || newEmail
@@ -405,6 +436,58 @@ private struct UpdateEmailView: View {
     }
 }
 
+private struct SecurityRevealablePasswordField: View {
+    let placeholder: String
+    @Binding var text: String
+    let contentType: UITextContentType
+    @State private var isVisible = false
+    @FocusState private var activeField: Field?
+
+    private enum Field { case secure, plain }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack(alignment: .leading) {
+                TextField(placeholder, text: $text)
+                    .focused($activeField, equals: .plain)
+                    .textContentType(contentType)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .opacity(isVisible ? 1 : 0)
+                    .allowsHitTesting(isVisible)
+
+                SecureField(placeholder, text: $text)
+                    .focused($activeField, equals: .secure)
+                    .textContentType(contentType)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .opacity(isVisible ? 0 : 1)
+                    .allowsHitTesting(!isVisible)
+            }
+            .frame(minHeight: 24)
+
+            Button {
+                let wasFocused = (activeField != nil)
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    isVisible.toggle()
+                    if wasFocused {
+                        activeField = isVisible ? .plain : .secure
+                    }
+                }
+            } label: {
+                Image(systemName: isVisible ? "eye.slash.fill" : "eye.fill")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isVisible ? "Hide password" : "Show password")
+        }
+    }
+}
+
 private struct ChangePasswordView: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -432,14 +515,23 @@ private struct ChangePasswordView: View {
                 }
             } else {
                 Section {
-                    SecureField("Current password", text: $currentPassword)
-                        .textContentType(.password)
+                    SecurityRevealablePasswordField(
+                        placeholder: "Current password",
+                        text: $currentPassword,
+                        contentType: .password
+                    )
 
-                    SecureField("New password", text: $newPassword)
-                        .textContentType(.newPassword)
+                    SecurityRevealablePasswordField(
+                        placeholder: "New password",
+                        text: $newPassword,
+                        contentType: .newPassword
+                    )
 
-                    SecureField("Confirm new password", text: $confirmedPassword)
-                        .textContentType(.newPassword)
+                    SecurityRevealablePasswordField(
+                        placeholder: "Confirm new password",
+                        text: $confirmedPassword,
+                        contentType: .newPassword
+                    )
 
                     Button("Update Password") {
                         Task {
@@ -455,7 +547,7 @@ private struct ChangePasswordView: View {
                 } header: {
                     Text("Password")
                 } footer: {
-                    Text("The new password must satisfy the password policy configured in your Cognito user pool.")
+                    Text("Use at least 8 characters with uppercase, lowercase, a number, and a special character.")
                 }
             }
 
@@ -498,6 +590,19 @@ private struct ChangePasswordView: View {
             return
         }
 
+        guard currentPassword.trimmingCharacters(in: .whitespacesAndNewlines) == currentPassword,
+              currentPassword.count >= 2 else {
+            isError = true
+            statusMessage = "Your current password is incorrect."
+            return
+        }
+
+        guard isValidNewPassword(newPassword) else {
+            isError = true
+            statusMessage = "The new password must be at least 8 characters with uppercase, lowercase, a number, and a special character (no leading or trailing spaces)."
+            return
+        }
+
         isWorking = true
         isError = false
         statusMessage = nil
@@ -522,23 +627,41 @@ private struct ChangePasswordView: View {
         }
     }
 
+    private func isValidNewPassword(_ value: String) -> Bool {
+        guard value.trimmingCharacters(in: .whitespacesAndNewlines) == value,
+              value.count >= 8 else {
+            return false
+        }
+        let hasUpper = value.range(of: "[A-Z]", options: .regularExpression) != nil
+        let hasLower = value.range(of: "[a-z]", options: .regularExpression) != nil
+        let hasDigit = value.range(of: "[0-9]", options: .regularExpression) != nil
+        let hasSpecial = value.range(of: "[^A-Za-z0-9]", options: .regularExpression) != nil
+        return hasUpper && hasLower && hasDigit && hasSpecial
+    }
+
     private func friendlyMessage(for error: Error) -> String {
-        let description = error.localizedDescription
-        let fullDescription = String(describing: error)
+        let combined = "\(error.localizedDescription) \(String(describing: error))".lowercased()
 
-        if fullDescription.contains("NotAuthorizedException") {
-            return "The current password is incorrect."
+        if combined.contains("notauthorized")
+            || combined.contains("incorrect username or password")
+            || combined.contains("wrong password")
+            || combined.contains("password is incorrect")
+            || combined.contains("previouspassword") {
+            return "Your current password is incorrect."
         }
 
-        if fullDescription.contains("InvalidPasswordException") {
-            return "The new password does not meet the Cognito password requirements."
+        if combined.contains("invalidpassword")
+            || combined.contains("password did not conform")
+            || combined.contains("proposedpassword") {
+            return "The new password must be at least 8 characters with uppercase, lowercase, a number, and a special character."
         }
 
-        if fullDescription.contains("LimitExceededException")
-            || fullDescription.contains("TooManyRequestsException") {
+        if combined.contains("limitexceeded")
+            || combined.contains("toomanyrequests")
+            || combined.contains("attempt limit exceeded") {
             return "Too many attempts. Please wait a moment and try again."
         }
 
-        return description
+        return "Could not update your password. Please check your current password and try again."
     }
 }

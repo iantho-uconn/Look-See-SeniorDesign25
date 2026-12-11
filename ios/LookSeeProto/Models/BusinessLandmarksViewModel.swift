@@ -15,11 +15,28 @@ final class BusinessLandmarksViewModel: ObservableObject {
     @Published var errorMessage: String?
 
     private let service: BusinessLandmarkService
-    private let cacheKey = "BusinessLandmarksCache"
+    private let cacheKey = BusinessLandmarksViewModel.cacheKey
+    private var cancellables = Set<AnyCancellable>()
+
+    static let cacheKey = "BusinessLandmarksCache"
+    static let didClearCacheNotification = Notification.Name("LookSeeClearBusinessLandmarksCache")
+
+    static func clearCache() {
+        UserDefaults.standard.removeObject(forKey: cacheKey)
+        NotificationCenter.default.post(name: didClearCacheNotification, object: nil)
+    }
 
     init(service: BusinessLandmarkService = BusinessLandmarkService()) {
         self.service = service
         loadFromCache()
+
+        NotificationCenter.default.publisher(for: Self.didClearCacheNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.landmarks = []
+                self?.errorMessage = nil
+            }
+            .store(in: &cancellables)
     }
 
     private func loadFromCache() {

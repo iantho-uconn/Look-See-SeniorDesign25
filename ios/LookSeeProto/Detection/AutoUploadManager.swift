@@ -271,6 +271,7 @@ class AutoUploadManager: ObservableObject {
             }
             let message: String
             if code == 409 { message = "Upload conflict. Try again; if it continues, remove and re-add the media. (409)" }
+            else if code == 400 || code == 409 { message = uploadError.localizedDescription }
             else { message = uploadError.localizedDescription + " (HTTP \(code))" }
             return (message, false, "HTTP \(code); \(message)")
         }

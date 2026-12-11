@@ -2,6 +2,7 @@ package looksee.angelll.com.viewmodels
 
 import android.app.Application
 import android.content.Context
+import android.util.Base64
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -16,13 +17,16 @@ import com.amplifyframework.kotlin.core.Amplify
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
-import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import looksee.angelll.com.models.AppAttestService
 import looksee.angelll.com.models.UploadHelper
+import looksee.angelll.com.models.normalizeLookSeeMediaUrl
+import looksee.angelll.com.services.LookSeeFirebaseMessagingService
 import org.json.JSONObject
 
 class AuthViewModel(application: Application) : AndroidViewModel(application) {
@@ -64,6 +68,99 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     var storeBio by mutableStateOf("")
     var storeLogoUrl by mutableStateOf("")
 
+    private val statsPrefs by lazy {
+        getApplication<Application>().getSharedPreferences("LookSeeUserStatsCache", Context.MODE_PRIVATE)
+    }
+
+    // MARK: - Local Stats Cache (Prevents Cold-Start "Free Account" Regression)
+
+    private fun hydrateCachedStats(targetUserId: String) {
+        if (targetUserId.isBlank()) return
+        val prefix = "user_${targetUserId}_"
+        if (!statsPrefs.getBoolean("${prefix}hasCache", false)) return
+
+        tokenBalance = statsPrefs.getInt("${prefix}tokenBalance", tokenBalance)
+        activeLandmarksCount = statsPrefs.getInt("${prefix}activeLandmarksCount", activeLandmarksCount)
+        hasActiveSubscription = statsPrefs.getBoolean("${prefix}hasActiveSubscription", hasActiveSubscription)
+        stripeSubscriptionId = statsPrefs.getString("${prefix}stripeSubscriptionId", stripeSubscriptionId).orEmpty()
+        activePlanCents = statsPrefs.getInt("${prefix}activePlanCents", activePlanCents)
+        activePlanYears = statsPrefs.getInt("${prefix}activePlanYears", activePlanYears)
+
+        statsPrefs.getString("${prefix}username", null)?.takeIf { it.isNotEmpty() }?.let { username = it }
+        statsPrefs.getString("${prefix}profileImageUrl", null)?.takeIf { it.isNotEmpty() }?.let { profileImageUrl = it }
+        statsPrefs.getString("${prefix}storeName", null)?.takeIf { it.isNotEmpty() }?.let { storeName = it }
+        statsPrefs.getString("${prefix}phoneNumber", null)?.takeIf { it.isNotEmpty() }?.let { phoneNumber = it }
+        statsPrefs.getString("${prefix}storeWebsite", null)?.takeIf { it.isNotEmpty() }?.let { storeWebsite = it }
+        statsPrefs.getString("${prefix}storeAddress", null)?.takeIf { it.isNotEmpty() }?.let { storeAddress = it }
+        statsPrefs.getString("${prefix}storeBio", null)?.takeIf { it.isNotEmpty() }?.let { storeBio = it }
+        statsPrefs.getString("${prefix}storeLogoUrl", null)?.takeIf { it.isNotEmpty() }?.let { storeLogoUrl = it }
+        if (userEmail.isEmpty()) {
+            statsPrefs.getString("${prefix}userEmail", null)?.takeIf { it.isNotEmpty() }?.let { userEmail = it }
+        }
+    }
+
+    fun persistCurrentStatsCache() {
+        val targetUserId = userId.trim()
+        if (targetUserId.isEmpty()) return
+        val prefix = "user_${targetUserId}_"
+        statsPrefs.edit()
+            .putString("lastSignedInUserId", targetUserId)
+            .putBoolean("${prefix}hasCache", true)
+            .putString("${prefix}userEmail", userEmail)
+            .putInt("${prefix}tokenBalance", tokenBalance)
+            .putInt("${prefix}activeLandmarksCount", activeLandmarksCount)
+            .putBoolean("${prefix}hasActiveSubscription", hasActiveSubscription)
+            .putString("${prefix}stripeSubscriptionId", stripeSubscriptionId)
+            .putInt("${prefix}activePlanCents", activePlanCents)
+            .putInt("${prefix}activePlanYears", activePlanYears)
+            .putString("${prefix}username", username)
+            .putString("${prefix}profileImageUrl", profileImageUrl)
+            .putString("${prefix}storeName", storeName)
+            .putString("${prefix}phoneNumber", phoneNumber)
+            .putString("${prefix}storeWebsite", storeWebsite)
+            .putString("${prefix}storeAddress", storeAddress)
+            .putString("${prefix}storeBio", storeBio)
+            .putString("${prefix}storeLogoUrl", storeLogoUrl)
+            .apply()
+    }
+
+    private fun clearCachedStats(targetUserId: String) {
+        val editor = statsPrefs.edit().remove("lastSignedInUserId")
+        if (targetUserId.isNotBlank()) {
+            val prefix = "user_${targetUserId}_"
+            listOf(
+                "hasCache", "userEmail", "tokenBalance", "activeLandmarksCount",
+                "hasActiveSubscription", "stripeSubscriptionId", "activePlanCents",
+                "activePlanYears", "username", "profileImageUrl", "storeName",
+                "phoneNumber", "storeWebsite", "storeAddress", "storeBio", "storeLogoUrl"
+            ).forEach { editor.remove("$prefix$it") }
+        }
+        editor.apply()
+    }
+
+    private fun decodeJwtClaims(idToken: String): JSONObject? {
+        return try {
+            val parts = idToken.split(".")
+            if (parts.size < 2) return null
+            val decodedBytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            JSONObject(String(decodedBytes, Charsets.UTF_8))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // MARK: - Push Notification Token Sync
+
+    fun syncPushToken() {
+        viewModelScope.launch {
+            if (!isSignedIn) return@launch
+            val idToken = fetchIdToken()
+            if (idToken.isNotBlank()) {
+                LookSeeFirebaseMessagingService.syncTokenToBackend(getApplication(), idToken)
+            }
+        }
+    }
+
     // MARK: - Core Methods
 
     fun checkSession() {
@@ -83,6 +180,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 fetchUserDetails()
                 if (isSignedIn) {
                     fetchUserUsageStats(force = true)
+                    syncPushToken()
                 }
             }
             isSignedIn
@@ -109,16 +207,18 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
                 try {
                     val user = Amplify.Auth.getCurrentUser()
-                    withContext(Dispatchers.Main) { userId = user.userId }
+                    withContext(Dispatchers.Main) {
+                        userId = user.userId
+                        hydrateCachedStats(user.userId)
+                    }
                 } catch (_: Exception) {
                     try {
-                        val session = Amplify.Auth.fetchAuthSession() as? AWSCognitoAuthSession
-                        val idToken = session?.userPoolTokensResult?.value?.idToken
-                        if (idToken != null) {
-                            val payload = String(android.util.Base64.decode(idToken.split(".")[1], android.util.Base64.DEFAULT))
-                            val sub = JSONObject(payload).optString("sub")
-                            if (sub.isNotEmpty()) {
-                                withContext(Dispatchers.Main) { userId = sub }
+                        val idToken = fetchIdToken()
+                        val sub = decodeJwtClaims(idToken)?.optString("sub").orEmpty()
+                        if (sub.isNotEmpty()) {
+                            withContext(Dispatchers.Main) {
+                                userId = sub
+                                hydrateCachedStats(sub)
                             }
                         }
                     } catch (_: Exception) {}
@@ -138,6 +238,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
                 fetchUserDetails()
                 fetchUserUsageStats(force = true)
+                syncPushToken()
                 true
             } else {
                 withContext(Dispatchers.Main) {
@@ -194,12 +295,16 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
                     try {
                         val user = Amplify.Auth.getCurrentUser()
-                        withContext(Dispatchers.Main) { userId = user.userId }
+                        withContext(Dispatchers.Main) {
+                            userId = user.userId
+                            hydrateCachedStats(user.userId)
+                        }
                     } catch (_: Exception) {}
 
                     initDatabaseRow(emailToSave = userEmail)
                     fetchUserDetails()
                     fetchUserUsageStats(force = true)
+                    syncPushToken()
                 } else {
                     withContext(Dispatchers.Main) {
                         errorMessage = "Additional steps required to sign in."
@@ -218,12 +323,20 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signOut() {
+        val previousUserId = userId
         viewModelScope.launch {
             try {
                 Amplify.Auth.signOut()
             } catch (e: Exception) {
                 e.printStackTrace()
             }
+
+            clearCachedStats(previousUserId)
+            getApplication<Application>()
+                .getSharedPreferences("LookSeePrefs", Context.MODE_PRIVATE)
+                .edit()
+                .remove("lastKnownEmail")
+                .apply()
 
             withContext(Dispatchers.Main) {
                 isSignedIn = false
@@ -251,27 +364,64 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun fetchUserDetails() {
+        var resolvedId = userId
+        var resolvedEmail = userEmail
+
+        // 1. Local Cognito currentUser (fast, offline-safe)
         try {
-            try {
-                val user = Amplify.Auth.getCurrentUser()
-                withContext(Dispatchers.Main) { userId = user.userId }
-            } catch (_: Exception) {
-                // Ignore, try attributes fallback
+            val user = Amplify.Auth.getCurrentUser()
+            if (user.userId.isNotBlank()) {
+                resolvedId = user.userId
             }
+        } catch (_: Exception) {
+            // Fallback below
+        }
 
+        // 2. Local ID token JWT claims fallback (also offline-safe)
+        if (resolvedId.isEmpty() || resolvedEmail.isEmpty()) {
+            val claims = decodeJwtClaims(fetchIdToken())
+            if (claims != null) {
+                if (resolvedId.isEmpty()) {
+                    claims.optString("sub", "").takeIf { it.isNotEmpty() }?.let { resolvedId = it }
+                }
+                if (resolvedEmail.isEmpty()) {
+                    claims.optString("email", "").trim().lowercase().takeIf { it.isNotEmpty() }?.let { resolvedEmail = it }
+                }
+            }
+        }
+
+        // 3. Apply resolved ID/email and hydrate cached stats immediately before any network call
+        if (resolvedId.isNotEmpty() || resolvedEmail.isNotEmpty()) {
+            withContext(Dispatchers.Main) {
+                if (resolvedId.isNotEmpty()) {
+                    userId = resolvedId
+                    hydrateCachedStats(resolvedId)
+                }
+                if (resolvedEmail.isNotEmpty()) {
+                    userEmail = resolvedEmail
+                }
+            }
+        }
+
+        // 4. Refresh live Cognito user attributes
+        try {
             val attributes = Amplify.Auth.fetchUserAttributes()
-
             withContext(Dispatchers.Main) {
                 val emailAttr = attributes.find { it.key.keyString == "email" }
-                if (emailAttr != null) {
+                if (emailAttr != null && emailAttr.value.isNotBlank()) {
                     userEmail = emailAttr.value.trim().lowercase()
                 }
-
-                if (userId.isEmpty()) {
-                    val subAttr = attributes.find { it.key.keyString == "sub" }
-                    if (subAttr != null) {
-                        userId = subAttr.value
-                    }
+                val subAttr = attributes.find { it.key.keyString == "sub" }
+                if (userId.isEmpty() && subAttr != null && subAttr.value.isNotBlank()) {
+                    userId = subAttr.value
+                    hydrateCachedStats(subAttr.value)
+                }
+                if (userEmail.isNotEmpty()) {
+                    getApplication<Application>()
+                        .getSharedPreferences("LookSeePrefs", Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("lastKnownEmail", userEmail)
+                        .apply()
                 }
             }
         } catch (error: Exception) {
@@ -281,7 +431,9 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 errString.contains("notauthorizedexception") ||
                 errString.contains("deleted")) {
 
+                val oldUserId = userId
                 try { Amplify.Auth.signOut() } catch (_: Exception) {}
+                clearCachedStats(oldUserId)
 
                 withContext(Dispatchers.Main) {
                     isSignedIn = false
@@ -319,23 +471,45 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
     // MARK: - Networking & API Calls
 
-    suspend fun fetchUserUsageStats(force: Boolean = false) {
+    suspend fun fetchUserUsageStats(force: Boolean = false): Boolean {
+        if (userId.isEmpty()) {
+            val claims = decodeJwtClaims(fetchIdToken())
+            val subFromJwt = claims?.optString("sub", "").orEmpty()
+            if (subFromJwt.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    userId = subFromJwt
+                    hydrateCachedStats(subFromJwt)
+                }
+            }
+        }
+
         if (userId.isEmpty()) {
             Log.w("UserStats", "⚠️ Skipped fetchUserUsageStats because userId is empty")
-            return
+            return false
         }
 
         if (!force) {
             val now = System.currentTimeMillis()
-            if (now - lastStatsFetchTime < 30_000) return
+            if (now - lastStatsFetchTime < 30_000) return true
         }
 
         val requestedUserId = userId
         val url = "https://d11vl3v9w133rh.cloudfront.net/LookSeeGetUserStats"
         val body = JSONObject().apply { put("userId", requestedUserId) }
 
-        val (code, data) = makePostRequest(url, body)
-        Log.i("UserStats", "HTTP $code for userId=$requestedUserId")
+        var code = 0
+        var data: String? = null
+        val maxAttempts = 3
+        for (attempt in 1..maxAttempts) {
+            val result = makePostRequest(url, body)
+            code = result.first
+            data = result.second
+            Log.i("UserStats", "HTTP $code for userId=$requestedUserId (attempt $attempt/$maxAttempts)")
+            if (code == 200 && data != null) break
+            if (attempt < maxAttempts) {
+                delay(attempt * 700L)
+            }
+        }
 
         if (code == 200 && data != null) {
             lastStatsFetchTime = System.currentTimeMillis()
@@ -388,9 +562,13 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 json.optString("storeAddress", "").takeIf { it.isNotEmpty() }?.let { storeAddress = it }
                 json.optString("storeBio", "").takeIf { it.isNotEmpty() }?.let { storeBio = it }
                 json.optString("storeLogoUrl", "").takeIf { it.isNotEmpty() }?.let { storeLogoUrl = it }
+
+                persistCurrentStatsCache()
             }
+            return true
         } else {
-            Log.e("UserStats", "❌ Failed to fetch stats. Code: $code, Body: $data")
+            Log.e("UserStats", "❌ Failed to fetch stats after $maxAttempts attempts. Code: $code, Body: $data")
+            return false
         }
     }
 
@@ -414,6 +592,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
                 val prefs = getApplication<Application>().getSharedPreferences("LookSeePrefs", Context.MODE_PRIVATE)
                 prefs.edit().putBoolean("isFreeTrial_$userEmail", false).apply()
+                persistCurrentStatsCache()
             }
             fetchUserUsageStats(force = true)
             true
@@ -466,7 +645,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         if (profileBase64 != null) {
             try {
                 val cleanBase64 = if (profileBase64.contains(",")) profileBase64.split(",")[1] else profileBase64
-                val imageBytes = android.util.Base64.decode(cleanBase64, android.util.Base64.DEFAULT)
+                val imageBytes = Base64.decode(cleanBase64, Base64.DEFAULT)
                 uploadedImageUrl = uploadImageToS3(imageBytes, "user_profile")
                 if (uploadedImageUrl == null) {
                     Log.e("AuthViewModel", "❌ S3 Method execution failed for profile image.")
@@ -492,6 +671,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.Main) {
                 json.optString("username", "").takeIf { it.isNotEmpty() }?.let { username = it }
                 json.optString("profileImageUrl", "").takeIf { it.isNotEmpty() }?.let { profileImageUrl = it }
+                persistCurrentStatsCache()
             }
             Log.i("AuthViewModel", "✅ Lambda Successfully Saved Profile Data!")
             Pair(true, null)
@@ -522,7 +702,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         if (storeLogoBase64Input != null) {
             try {
                 val cleanBase64 = if (storeLogoBase64Input.contains(",")) storeLogoBase64Input.split(",")[1] else storeLogoBase64Input
-                val imageBytes = android.util.Base64.decode(cleanBase64, android.util.Base64.DEFAULT)
+                val imageBytes = Base64.decode(cleanBase64, Base64.DEFAULT)
                 uploadedLogoUrl = uploadImageToS3(imageBytes, "business_logo")
                 if (uploadedLogoUrl == null) {
                     Log.e("AuthViewModel", "❌ S3 Method execution failed for business logo.")
@@ -556,6 +736,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 storeAddress = storeAddressInput
                 storeBio = storeBioInput
                 storeLogoUrl = newLogoUrl?.takeIf { it.isNotEmpty() } ?: storeLogoUrlInput
+                persistCurrentStatsCache()
             }
             Log.i("AuthViewModel", "✅ Lambda Successfully Saved Business Profile Data!")
             true
@@ -587,12 +768,15 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         location: String,
         latitude: Double,
         longitude: Double,
-        imageUrl: String = ""
+        imageUrl: String = "",
+        thumbnailUrl: String? = null
     ) {
         if (userId.isEmpty()) return
         val url = "https://d11vl3v9w133rh.cloudfront.net/history"
         val cleanedDisplayName = displayName?.trim() ?: ""
         val resolvedDisplayName = cleanedDisplayName.ifEmpty { label }
+        val normalizedThumb = normalizeLookSeeMediaUrl(thumbnailUrl)
+        val normalizedImage = normalizeLookSeeMediaUrl(imageUrl) ?: normalizedThumb ?: ""
 
         val body = JSONObject().apply {
             put("userId", userId)
@@ -602,11 +786,26 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             put("location", location)
             put("latitude", latitude)
             put("longitude", longitude)
-            put("imageUrl", imageUrl)
+            put("imageUrl", normalizedImage)
+            if (!normalizedThumb.isNullOrEmpty()) {
+                put("thumbnailUrl", normalizedThumb)
+            }
         }
         val (code, data) = makePostRequest(url, body)
         if (code !in 200..299) {
             Log.e("AuthViewModel", "❌ Failed to log scan history ($code): $data")
+        }
+    }
+
+    fun updateScanHistoryThumbnail(landmarkId: String, thumbnailUrl: String) {
+        val normalized = normalizeLookSeeMediaUrl(thumbnailUrl) ?: return
+        if (scanHistory.none { it.landmarkId == landmarkId }) return
+        scanHistory = scanHistory.map { item ->
+            if (item.landmarkId == landmarkId) {
+                item.copy(thumbnailUrl = normalized, imageUrl = normalized)
+            } else {
+                item
+            }
         }
     }
 
@@ -690,20 +889,28 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     ): Pair<Int, String?> = withContext(Dispatchers.IO) {
         var conn: HttpURLConnection? = null
         try {
+            val hasBody = body != null && (method == "POST" || method == "PATCH" || method == "PUT" || method == "DELETE")
+            val payloadBytes = if (hasBody) body.toString().toByteArray(Charsets.UTF_8) else ByteArray(0)
+            val securityHeaders = AppAttestService.buildSecurityHeaders(getApplication(), payloadBytes)
+
             val url = URL(urlStr)
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 15_000
                 readTimeout = 20_000
                 setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
                 if (!idToken.isNullOrEmpty()) {
                     setRequestProperty("Authorization", "Bearer $idToken")
                 }
+                securityHeaders.forEach { (key, value) ->
+                    setRequestProperty(key, value)
+                }
             }
 
-            if (body != null && (method == "POST" || method == "PATCH" || method == "PUT" || method == "DELETE")) {
+            if (hasBody) {
                 conn.doOutput = true
-                OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+                conn.outputStream.use { it.write(payloadBytes) }
             }
 
             val responseCode = conn.responseCode
@@ -731,10 +938,14 @@ data class ScanHistoryItem(
     @SerializedName("locationString") val locationString: String = "",
     @SerializedName("latitude") val latitude: String? = null,
     @SerializedName("longitude") val longitude: String? = null,
-    @SerializedName("imageUrl") val imageUrl: String? = null
+    @SerializedName("imageUrl") val imageUrl: String? = null,
+    @SerializedName("thumbnailUrl") val thumbnailUrl: String? = null
 ) {
     val id: String
         get() = scannedAt
+
+    val resolvedThumbnailUrl: String?
+        get() = normalizeLookSeeMediaUrl(thumbnailUrl) ?: normalizeLookSeeMediaUrl(imageUrl)
 
     val effectiveDisplayName: String get() {
         val preferred = displayName?.trim() ?: ""

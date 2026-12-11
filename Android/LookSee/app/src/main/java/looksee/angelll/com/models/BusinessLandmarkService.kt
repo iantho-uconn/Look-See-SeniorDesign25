@@ -58,8 +58,8 @@ data class ProcessingTrackerState(
 }
 
 /**
- * Tracks landmarks that just received new positive media uploads so the UI can pin them
- * under "PROCESSING NEW DATA" and poll every 15s until the backend updates frame counts.
+- Tracks landmarks that just received new positive media uploads so the UI can pin them
+- under "PROCESSING NEW DATA" and poll every 15s until the backend updates frame counts.
  */
 object BusinessProcessingTracker {
     private const val MAX_PROCESSING_WINDOW_MS = 15 * 60 * 1000L // 15 minutes safety expiry
@@ -221,6 +221,38 @@ class BusinessLandmarkService internal constructor(
     suspend fun updateWebsiteUrl(landmarkId: String, websiteUrl: String): BusinessLandmark = patchBusinessLandmark(
         landmarkId, BusinessLandmarkPatchBody(websiteUrl = websiteUrl),
     )
+
+    suspend fun updateThumbnailUrl(landmarkId: String, thumbnailUrl: String): BusinessLandmark = patchBusinessLandmark(
+        landmarkId, BusinessLandmarkPatchBody(thumbnailUrl = thumbnailUrl),
+    )
+
+    suspend fun uploadLandmarkThumbnail(
+        userId: String,
+        jpegData: ByteArray,
+        contentType: String = "image/jpeg",
+    ): String {
+        val init = requestJson(
+            method = "POST",
+            url = "$LOOKSEE_API_BASE_URL/checkout",
+            body = ThumbnailImageUploadInitBody(
+                userId = userId,
+                contentType = contentType,
+            ),
+            responseType = ThumbnailImageUploadInitResponse::class.java,
+        )
+
+        val uploadTarget = init.uploadUrl ?: throw BusinessLandmarkServiceError.InvalidUploadUrl
+        val finalUrl = normalizeLookSeeMediaUrl(init.finalImageUrl)
+            ?: throw BusinessLandmarkServiceError.InvalidResponse
+
+        uploadToPresignedUrl(
+            uploadTarget = uploadTarget,
+            contentType = contentType,
+            filename = "thumbnail.jpg",
+            data = jpegData,
+        )
+        return finalUrl
+    }
 
     suspend fun deleteLandmark(landmarkId: String, confirmation: String): BusinessLandmarkDeleteResponse = requestJson(
         method = "DELETE",
@@ -503,11 +535,24 @@ class BusinessLandmarkService internal constructor(
         val displayName: String? = null,
         val shortDescription: String? = null,
         val websiteUrl: String? = null,
+        val thumbnailUrl: String? = null,
         val latitude: Double? = null,
         val longitude: Double? = null,
         val isActive: Boolean? = null,
         val isVisibleOnMap: Boolean? = null,
         val promotionEnabled: Boolean? = null,
+    )
+
+    private data class ThumbnailImageUploadInitBody(
+        val purchaseType: String = "init_image_upload",
+        val userId: String,
+        val role: String = "landmark_thumbnail",
+        val contentType: String = "image/jpeg",
+    )
+
+    private data class ThumbnailImageUploadInitResponse(
+        val uploadUrl: BusinessMediaUploadTarget? = null,
+        val finalImageUrl: String? = null,
     )
 
     private data class BusinessLandmarkDeleteBody(val confirmation: String)
@@ -551,13 +596,32 @@ data class BusinessLandmarkUpdateResponse(val ok: Boolean = false, val item: Bus
 data class BusinessLandmarkDeleteResponse(val ok: Boolean = false, val message: String? = null, val landmarkId: String = "", val status: String? = null)
 
 data class BusinessLandmark(
-    val landmarkId: String = "", val label: String = "", val displayName: String? = null, val shortDescription: String? = null, val websiteUrl: String? = null,
-    val latitude: Double? = null, val longitude: Double? = null, val promotion: String? = null, val promotionEnabled: Boolean? = null,
-    val isActive: Boolean? = null, val isVisibleOnMap: Boolean? = null, val isTrained: Boolean? = null, val userEmail: String? = null, val ownerUserId: String? = null,
-    val createdByUserId: String? = null, val createdAt: String? = null, val updatedAt: String? = null, val ownershipUpdatedAt: String? = null,
-    val status: String? = null, val cleanFrameCount: Int? = null, val requiredFrames: Int? = null, val secondsNeeded: Int? = null,
+    val landmarkId: String = "",
+    val label: String = "",
+    val displayName: String? = null,
+    val shortDescription: String? = null,
+    val websiteUrl: String? = null,
+    val thumbnailUrl: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val promotion: String? = null,
+    val promotionEnabled: Boolean? = null,
+    val isActive: Boolean? = null,
+    val isVisibleOnMap: Boolean? = null,
+    val isTrained: Boolean? = null,
+    val userEmail: String? = null,
+    val ownerUserId: String? = null,
+    val createdByUserId: String? = null,
+    val createdAt: String? = null,
+    val updatedAt: String? = null,
+    val ownershipUpdatedAt: String? = null,
+    val status: String? = null,
+    val cleanFrameCount: Int? = null,
+    val requiredFrames: Int? = null,
+    val secondsNeeded: Int? = null,
 ) {
     val id: String get() = landmarkId
+    val resolvedThumbnailUrl: String? get() = normalizeLookSeeMediaUrl(thumbnailUrl)
     val effectiveDisplayName: String get() {
         val preferred = displayName?.trim() ?: ""
         if (preferred.isNotEmpty()) return preferred
@@ -613,6 +677,26 @@ sealed class BusinessPromotionEditorContext {
 }
 
 internal const val LOOKSEE_API_BASE_URL = "https://d11vl3v9w133rh.cloudfront.net"
+internal const val LOOKSEE_MEDIA_CDN_BASE_URL = "https://d1fjsmhmay9z6x.cloudfront.net"
+
+fun normalizeLookSeeMediaUrl(rawUrl: String?): String? {
+    val trimmed = rawUrl?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
+        return trimmed
+    }
+    if (trimmed.startsWith("s3://", ignoreCase = true)) {
+        val withoutScheme = trimmed.removePrefix("s3://")
+        val slashIndex = withoutScheme.indexOf('/')
+        if (slashIndex in 1 until withoutScheme.length - 1) {
+            val key = withoutScheme.substring(slashIndex + 1).trimStart('/')
+            return "$LOOKSEE_MEDIA_CDN_BASE_URL/$key"
+        }
+        return null
+    }
+    val cleanedKey = trimmed.trimStart('/')
+    return "$LOOKSEE_MEDIA_CDN_BASE_URL/$cleanedKey"
+}
 
 sealed class BusinessAuthenticationError(message: String) : Exception(message) {
     data object NotSignedIn : BusinessAuthenticationError("You must be signed in to use this feature.")
@@ -647,6 +731,12 @@ internal fun interface BusinessHttpClient { suspend fun execute(request: Busines
 internal class UrlConnectionBusinessHttpClient : BusinessHttpClient {
     override suspend fun execute(request: BusinessHttpRequest): BusinessHttpResponse =
         withContext(Dispatchers.IO) {
+            val securityHeaders = if (request.url.startsWith(LOOKSEE_API_BASE_URL) && request.fileBody == null) {
+                AppAttestService.buildSecurityHeaders(request.body ?: ByteArray(0))
+            } else {
+                emptyMap()
+            }
+
             val connection = (URL(request.url).openConnection() as? HttpURLConnection) ?: error("The URL did not create an HTTP connection.")
             try {
                 connection.requestMethod = request.method
@@ -657,6 +747,10 @@ internal class UrlConnectionBusinessHttpClient : BusinessHttpClient {
                 request.accept?.let { connection.setRequestProperty("Accept", it) }
                 request.authorization?.let { connection.setRequestProperty("Authorization", it) }
                 request.contentType?.let { connection.setRequestProperty("Content-Type", it) }
+
+                securityHeaders.forEach { (key, value) ->
+                    connection.setRequestProperty(key, value)
+                }
 
                 request.headers?.forEach { (key, value) ->
                     connection.setRequestProperty(key, value)

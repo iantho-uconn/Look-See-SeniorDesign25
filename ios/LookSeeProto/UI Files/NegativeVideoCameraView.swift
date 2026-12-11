@@ -118,15 +118,15 @@ struct NegativeVideoCameraView: View {
         if currentPhase.isMandatory {
             return 1
         } else {
-            return 0
+            return 1
         }
     }
 
     private var maxPhaseTimeLimit: Int {
         if currentPhase.isMandatory {
-            return maxTotalTimeLimit / expectedAngles
+            return max(0, min(maxTotalTimeLimit / expectedAngles, maxTotalTimeLimit - totalDurationElapsedInt))
         } else {
-            return maxTotalTimeLimit - totalDurationElapsedInt
+            return max(0, maxTotalTimeLimit - totalDurationElapsedInt)
         }
     }
 
@@ -272,10 +272,20 @@ struct NegativeVideoCameraView: View {
                         }
                     }
                 } else {
-                    let recordedDuration = timeElapsed
-                    DispatchQueue.main.async {
-                        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-                            flowState = .reviewingRecent(uniqueURL, recordedDuration)
+                    let fallbackElapsed = timeElapsed
+                    Task {
+                        let asset = AVURLAsset(url: uniqueURL)
+                        let cmDuration = (try? await asset.load(.duration)) ?? .zero
+                        let actualSeconds = CMTimeGetSeconds(cmDuration)
+                        let measured = (actualSeconds.isFinite && actualSeconds > 0)
+                            ? Int(ceil(max(0.0, actualSeconds - 0.20)))
+                            : fallbackElapsed
+                        let recordedDuration = max(1, max(fallbackElapsed, measured))
+                        await MainActor.run {
+                            UIApplication.shared.isIdleTimerDisabled = false
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                                flowState = .reviewingRecent(uniqueURL, recordedDuration)
+                            }
                         }
                     }
                 }
@@ -289,6 +299,7 @@ struct NegativeVideoCameraView: View {
             }
         }
         .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
             isCameraWarmedUp = false
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) {
                 self.cameraService.stop()
@@ -490,7 +501,7 @@ struct NegativeVideoCameraView: View {
                             .frame(width: 80, height: 80)
 
                         Circle()
-                            .trim(from: 0, to: CGFloat(timeElapsed) / CGFloat(maxPhaseTimeLimit))
+                            .trim(from: 0, to: CGFloat(timeElapsed) / CGFloat(max(1, maxPhaseTimeLimit)))
                             .stroke(Color.red, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                             .frame(width: 80, height: 80)
                             .rotationEffect(.degrees(-90))
@@ -525,6 +536,7 @@ struct NegativeVideoCameraView: View {
             }
 
             Button {
+                guard case .reviewingRecent = flowState else { return }
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 let newClip = NegativeRecordedClip(phase: currentPhase, url: url, duration: recordedDuration)
                 recordedClips.append(newClip)
@@ -670,7 +682,7 @@ struct NegativeVideoCameraView: View {
                     .disabled(isFinishing)
                 }
 
-                if totalDurationElapsedInt >= minTotalTimeLimit {
+                if totalDurationElapsedInt >= minTotalTimeLimit && totalDurationElapsedInt <= maxTotalTimeLimit {
                     Button {
                         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
                         let urlsToStitch = recordedClips.map { $0.url }
@@ -689,7 +701,7 @@ struct NegativeVideoCameraView: View {
                     }
                     .disabled(isFinishing)
                 } else {
-                    Text("Total video must be between \(minTotalTimeLimit) and \(maxTotalTimeLimit) seconds")
+                    Text(totalDurationElapsedInt > maxTotalTimeLimit ? "Total video exceeds the \(maxTotalTimeLimit)s limit. Delete a clip to continue." : "Total video must be between \(minTotalTimeLimit) and \(maxTotalTimeLimit) seconds")
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundStyle(.primary)
                         .multilineTextAlignment(.center)
@@ -727,6 +739,8 @@ struct NegativeVideoCameraView: View {
     }
 
     private func startTimer() {
+        guard maxPhaseTimeLimit > 0 else { cameraService.stopRecording(); return }
+        UIApplication.shared.isIdleTimerDisabled = true
         timeElapsed = 0
         triggerRecordingInstruction()
 
@@ -742,6 +756,7 @@ struct NegativeVideoCameraView: View {
     private func stopTimer() {
         recordingTimer?.invalidate()
         recordingTimer = nil
+        UIApplication.shared.isIdleTimerDisabled = false
     }
 
     private func finishAndStitch(urls: [URL]) {

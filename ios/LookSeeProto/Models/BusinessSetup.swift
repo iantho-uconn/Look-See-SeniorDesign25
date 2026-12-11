@@ -210,7 +210,14 @@ struct BusinessSetup: View {
                     }
                 } else {
                     isProcessing = false
-                    paymentStatusMessage = "Server error: \(rawString)"
+                    if let data = rawString.data(using: .utf8),
+                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let cleanMsg = (json["error"] as? String ?? json["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !cleanMsg.isEmpty {
+                        paymentStatusMessage = cleanMsg
+                    } else {
+                        paymentStatusMessage = "Server error: \(rawString)"
+                    }
                 }
             } else {
                 isProcessing = false

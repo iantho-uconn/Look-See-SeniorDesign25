@@ -14,9 +14,11 @@ data class LiveLandmarkInfoResponse(
     val displayName: String? = null,
     val shortDescription: String = "",
     val websiteUrl: String? = null,
+    val thumbnailUrl: String? = null,
     val latitude: Double? = null,
     val longitude: Double? = null,
     val isActive: Boolean = false,
+    val isVisibleOnMap: Boolean? = null,
     val promotionEnabled: Boolean = false,
     val activePromotion: LiveLandmarkPromotion? = null,
     val activePromotions: List<LiveLandmarkPromotion>? = null,
@@ -28,7 +30,10 @@ data class LiveLandmarkInfoResponse(
     val merchantWebsite: String? = null,
     val merchantAddress: String? = null,
     val merchantLogoUrl: String? = null,
-)
+) {
+    val resolvedThumbnailUrl: String?
+        get() = normalizeLookSeeMediaUrl(thumbnailUrl)
+}
 
 data class LiveLandmarkPromotion(
     val promotionId: String = "",
@@ -117,7 +122,7 @@ class LiveLandmarkInfoService private constructor(
             BusinessHttpRequest(
                 method = "GET",
                 url = "$LOOKSEE_API_BASE_URL/landmarks/" +
-                    "${encodedPathSegment(landmarkId)}/live-info",
+                        "${encodedPathSegment(landmarkId)}/live-info",
                 timeoutMillis = (timeoutSeconds * 1_000.0).roundToInt().coerceAtLeast(1),
             ),
         )
@@ -127,7 +132,7 @@ class LiveLandmarkInfoService private constructor(
 
         val decoded = gson.fromJson(response.bodyText, LiveLandmarkInfoResponse::class.java)
             ?: throw IllegalStateException("The live landmark response was empty.")
-            
+
         if (decoded.latitude != null && decoded.longitude != null) {
             looksee.angelll.com.uifiles.VariableContainer.shared.setCoordinates(
                 landmarkId = decoded.landmarkId,
