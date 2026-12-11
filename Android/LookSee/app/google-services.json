@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1046817213498",
+    "project_id": "looksee-516705",
+    "storage_bucket": "looksee-516705.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1046817213498:android:0c1d29c528317ab3ff7903",
+        "android_client_info": {
+          "package_name": "com.informationoutpost.looksee"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyASapk2JUDglvHXX0Na_rXVHEq2CTCdwlo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
