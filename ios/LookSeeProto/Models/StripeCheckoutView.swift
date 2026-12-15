@@ -160,18 +160,18 @@ struct StripeCheckoutView: View {
         await request.signWithAppAttest(idToken: idToken)
 
         do {
-            let (data, _) = try await URLSession.shared.data(for: request)
-            
-            if let rawString = String(data: data, encoding: .utf8) {
-                print("RAW AWS RESPONSE: \(rawString)")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            guard (200...299).contains(http.statusCode) else {
+                throw LookSeeFailure.http(http.statusCode, "", "Set up checkout", "BILL-SETUP", response: http)
             }
-            
+
             let json = try JSONSerialization.jsonObject(with: data, options: []) as? [String: Any]
             guard let setupIntent = json?["setupIntent"] as? String,
                   let ephemeralKey = json?["ephemeralKey"] as? String,
                   let customerId = json?["customer"] as? String,
                   let publishableKey = json?["publishableKey"] as? String else {
-                errorMessage = "Invalid response from server"
+                errorMessage = "Checkout setup was incomplete. Reopen checkout and try again. [BILL-SETUP-DATA]"
                 return
             }
             
@@ -185,7 +185,7 @@ struct StripeCheckoutView: View {
                 self.paymentSheet = PaymentSheet(setupIntentClientSecret: setupIntent, configuration: configuration)
             }
         } catch {
-            errorMessage = "Network error: \(error.localizedDescription)"
+            errorMessage = LookSeeFailure.local(error, "Set up checkout", "BILL-SETUP").localizedDescription
         }
     }
     

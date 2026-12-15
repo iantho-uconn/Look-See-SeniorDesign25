@@ -20,11 +20,11 @@ enum BusinessMediaHistoryServiceError: LocalizedError {
         case .notSignedIn:
             return "You must be signed in before viewing media history."
         case .tokensUnavailable:
-            return "Cognito tokens were unavailable."
+            return "LookSee couldn’t verify your account. Sign in again."
         case .invalidURL:
             return "The media-history URL could not be created."
         case .badStatus(let code, let body):
-            return "Media history API error \(code): \(body)"
+            return LookSeeFailure.http(code, body, "Load upload history", "HISTORY").localizedDescription
         }
     }
 }

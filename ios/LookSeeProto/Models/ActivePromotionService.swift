@@ -39,7 +39,7 @@ enum ActivePromotionServiceError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .badStatus(let code, let body):
-            return "Active promotion API error \(code): \(body)"
+            return LookSeeFailure.http(code, body, "Load promotion", "OFFER").localizedDescription
         }
     }
 }

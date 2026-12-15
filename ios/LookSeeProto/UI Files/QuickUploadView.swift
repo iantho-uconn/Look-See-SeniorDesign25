@@ -35,6 +35,7 @@ struct QuickUploadView: View {
     private let accentCyan = Color(red: 0.0, green: 0.8, blue: 1.0)
     private let primaryBlue = Color(red: 0.11, green: 0.22, blue: 0.55)
 
+    @State private var uploadFailure: LookSeeFailure?
     var body: some View {
         NavigationStack {
             ZStack {
@@ -233,6 +234,13 @@ struct QuickUploadView: View {
                     isVideo: $isVideo
                 )
             }
+            .alert("Upload failed", isPresented: Binding(
+                get: { uploadFailure != nil },
+                set: { if !$0 { uploadFailure = nil } }
+            ), presenting: uploadFailure) { failure in
+                Button("Copy error details") { UIPasteboard.general.string = failure.report }
+                Button("OK", role: .cancel) {}
+            } message: { failure in Text(failure.localizedDescription) }
             .alert(limitAlertTitle, isPresented: $showLimitAlert) {
                 Button("OK", role: .cancel) { }
             } message: {
@@ -273,6 +281,7 @@ struct QuickUploadView: View {
             }
             
         } catch {
+            uploadFailure = LookSeeFailure.local(error, "Quick upload", "QUICK")
             print("❌ QuickUpload Failed: \(error.localizedDescription)")
         }
     }

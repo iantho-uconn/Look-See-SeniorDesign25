@@ -383,17 +383,10 @@ enum BusinessLandmarkServiceError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notSignedIn: return "You must be signed in before managing landmarks."
-        case .tokensUnavailable: return "Cognito tokens were unavailable."
+        case .tokensUnavailable: return "LookSee couldn’t verify your account. Sign in again."
         case .badStatus(let code, let body):
-            if let data = body.data(using: .utf8),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                if let msg = (json["error"] as? String ?? json["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !msg.isEmpty {
-                    return msg
-                }
-            }
-            return "API error \(code): \(body)"
-        case .backendRejected(let message): return message
+            return LookSeeFailure.http(code, body, "Manage landmark", "LANDMARK").localizedDescription
+        case .backendRejected: return "The server declined the deletion. Refresh the landmark and check its status. [LANDMARK-DELETE]"
         case .invalidUploadURL: return "The upload URL returned by the server was invalid."
         case .noHardNegativeUploadTarget: return "The hard-negative upload request did not return an upload target."
         case .hardNegativeRetryFailed: return "The negative media could not be queued for processing again."
@@ -718,6 +711,12 @@ final class BusinessLandmarkService {
 
     // MARK: - Unified Media Upload Entry Point
 
+    private static func isDeletionConflict(_ status: Int, _ body: String) -> Bool {
+        guard status == 409,
+              let fields = try? JSONDecoder().decode([String: String].self, from: Data(body.utf8)) else { return false }
+        return (fields["error"] ?? fields["message"]) == "Landmark deletion has been requested. Uploads are blocked."
+    }
+
     func uploadBusinessMedia(
         landmarkId: String,
         datasetRole: BusinessDatasetRole,
@@ -726,9 +725,10 @@ final class BusinessLandmarkService {
         contentType: String,
         data: Data
     ) async throws -> BusinessMediaUploadCompleteResponse {
+        let result: BusinessMediaUploadCompleteResponse
         switch datasetRole {
         case .positive:
-            return try await uploadPositiveBusinessMedia(
+            result = try await uploadPositiveBusinessMedia(
                 landmarkId: landmarkId,
                 datasetRole: datasetRole,
                 mediaKind: mediaKind,
@@ -738,13 +738,17 @@ final class BusinessLandmarkService {
             )
 
         case .hardNegative:
-            return try await uploadHardNegativeMedia(
+            result = try await uploadHardNegativeMedia(
                 landmarkId: landmarkId,
                 filename: filename,
                 contentType: contentType,
                 data: data
             )
         }
+        guard result.ok, result.status?.uppercased() != "FAILED" else {
+            throw LookSeeFailure(step: "Confirm upload", reason: "The service reported a failure. Check upload history before sending this item again.", code: datasetRole == .positive ? "UPL-SAVE-REJECTED" : "NEG-SAVE-REJECTED")
+        }
+        return result
     }
 
     // MARK: - Positive Business Uploads
@@ -810,7 +814,9 @@ final class BusinessLandmarkService {
         let responseBody = String(data: data, encoding: .utf8) ?? ""
 
         guard (200...299).contains(statusCode) else {
-            throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
+            var failure = LookSeeFailure.http(statusCode, responseBody, "Start upload", "UPL-INIT", response: response as? HTTPURLResponse)
+            failure.blocked = Self.isDeletionConflict(statusCode, responseBody)
+            throw failure
         }
 
         return try JSONDecoder().decode(BusinessMediaUploadInitResponse.self, from: data)
@@ -843,7 +849,9 @@ final class BusinessLandmarkService {
         let responseBody = String(data: data, encoding: .utf8) ?? ""
 
         guard (200...299).contains(statusCode) else {
-            throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
+            var failure = LookSeeFailure.http(statusCode, responseBody, "Confirm upload", "UPL-SAVE", response: response as? HTTPURLResponse)
+            failure.blocked = Self.isDeletionConflict(statusCode, responseBody)
+            throw failure
         }
 
         return try JSONDecoder().decode(BusinessMediaUploadCompleteResponse.self, from: data)
@@ -1079,7 +1087,9 @@ final class BusinessLandmarkService {
         let responseBody = String(data: data, encoding: .utf8) ?? ""
 
         guard (200...299).contains(statusCode) else {
-            throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
+            var failure = LookSeeFailure.http(statusCode, responseBody, "Start reference upload", "NEG-INIT", response: response as? HTTPURLResponse)
+            failure.blocked = Self.isDeletionConflict(statusCode, responseBody)
+            throw failure
         }
 
         return try JSONDecoder().decode(BusinessHardNegativeInitResponse.self, from: data)
@@ -1133,7 +1143,9 @@ final class BusinessLandmarkService {
         let responseBody = String(data: data, encoding: .utf8) ?? ""
 
         guard (200...299).contains(statusCode) else {
-            throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
+            var failure = LookSeeFailure.http(statusCode, responseBody, "Confirm reference upload", "NEG-SAVE", response: response as? HTTPURLResponse)
+            failure.blocked = Self.isDeletionConflict(statusCode, responseBody)
+            throw failure
         }
 
         return try JSONDecoder().decode(BusinessHardNegativeCompleteResponse.self, from: data)
@@ -1173,7 +1185,9 @@ final class BusinessLandmarkService {
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
             guard (200...299).contains(statusCode) else {
                 let responseBody = String(data: responseData, encoding: .utf8) ?? ""
-                throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
+                var failure = LookSeeFailure.http(statusCode, responseBody, "Send media", "UPL-SEND", response: response as? HTTPURLResponse)
+                failure.blocked = Self.isDeletionConflict(statusCode, responseBody)
+                throw failure
             }
         }
     }
@@ -1218,7 +1232,9 @@ final class BusinessLandmarkService {
         let responseBody = String(data: responseData, encoding: .utf8) ?? ""
 
         guard (200...299).contains(statusCode) else {
-            throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
+            var failure = LookSeeFailure.http(statusCode, responseBody, "Send media", "UPL-SEND", response: response as? HTTPURLResponse)
+            failure.blocked = Self.isDeletionConflict(statusCode, responseBody)
+            throw failure
         }
     }
 }

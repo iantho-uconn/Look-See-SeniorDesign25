@@ -184,7 +184,7 @@ class AuthViewModel: ObservableObject {
             isSignedIn = false
             return false
         } catch {
-            errorMessage = String(localized: "Something went wrong. Please try again.")
+            errorMessage = LookSeeFailure.local(error, "Sign in", "AUTH-LOGIN").localizedDescription
             isSignedIn = false
             return false
         }
@@ -917,8 +917,20 @@ class AuthViewModel: ObservableObject {
         case .service(_, _, let underlyingError):
             let description = underlyingError.map { "\($0)" } ?? ""
             if description.contains("UserNotFound") { return String(localized: "No account found with that email.") }
-            return String(localized: "Something went wrong. Please try again.")
-        default: return String(localized: "Something went wrong. Please try again.")
+            if description.contains("TooManyRequests") || description.contains("LimitExceeded") {
+                return "Too many account requests. Wait a few minutes and try again. [AUTH-LIMIT]"
+            }
+            if description.contains("PasswordResetRequired") {
+                return "Choose Forgot Password to reset your password before signing in. [AUTH-RESET]"
+            }
+            if description.contains("InvalidPassword") {
+                return "Check the password requirements and choose another password. [AUTH-PASSWORD]"
+            }
+            if let network = underlyingError as? URLError {
+                return LookSeeFailure.local(network, "Verify account", "AUTH").localizedDescription
+            }
+            return "The account service couldn’t verify this request. Try again shortly. [AUTH-SERVICE]"
+        default: return "Account verification couldn’t finish. Reopen LookSee and try again. [AUTH-VERIFY]"
         }
     }
 

@@ -98,18 +98,14 @@ final class LibraryService: ObservableObject {
             }
             guard (200...299).contains(http.statusCode) else {
                 let bodyStr = String(data: data, encoding: .utf8) ?? ""
-                throw NSError(
-                    domain: "LibraryService",
-                    code: http.statusCode,
-                    userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode): \(bodyStr)"]
-                )
+                throw LookSeeFailure.http(http.statusCode, bodyStr, "Load landmarks", "LIBRARY", response: http)
             }
 
             let decoded = try JSONDecoder().decode(LibraryLandmarksResponse.self, from: data)
             items = decoded.items
             print("✅ LibraryService: loaded \(items.count) landmarks for cluster \(clusterId)")
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = LookSeeFailure.local(error, "Load landmarks", "LIBRARY").localizedDescription
             print("❌ LibraryService: \(error.localizedDescription)")
         }
 

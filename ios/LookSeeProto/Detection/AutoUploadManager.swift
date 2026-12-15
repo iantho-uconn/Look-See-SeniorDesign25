@@ -218,10 +218,11 @@ class AutoUploadManager: ObservableObject {
                 )
                 await authVM.fetchUserUsageStats()
             } catch {
-                let failure = describeFailure(error)
-                manager.recordUploadFailure(id: media.id, message: failure.message,
-                                            deletionBlocked: failure.blocked)
-                print("[UploadQueue] Failed item=\(media.id) phase=\(phase): \(failure.diagnostic)")
+                let failure = LookSeeFailure.local(error, phase, "QUEUE")
+                let context = phase == "negative reference" ? "Main upload succeeded. Reference video failed. " : ""
+                manager.recordUploadFailure(id: media.id, message: context + failure.reason,
+                                            deletionBlocked: failure.blocked, report: context + failure.report)
+                print("[UploadQueue] Failed item=\(media.id) phase=\(phase): \(failure.code)")
             }
             currentlyUploadingId = nil
         }
@@ -259,22 +260,4 @@ class AutoUploadManager: ObservableObject {
             : "Some uploads need attention. See the messages below."
     }
 
-    private func describeFailure(_ error: Error) -> (message: String, blocked: Bool, diagnostic: String) {
-        if let uploadError = error as? UploadService.UploadError,
-           case let .badStatus(code, body) = uploadError {
-            let json = body.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-            let serverMessage = json?["error"] as? String ?? ""
-            let blocked = code == 409 && serverMessage == "Landmark deletion has been requested. Uploads are blocked."
-            if blocked {
-                return ("Upload blocked: deletion has been requested for this landmark. Remove this item from the queue.",
-                        true, "HTTP 409: \(serverMessage)")
-            }
-            let message: String
-            if code == 409 { message = "Upload conflict. Try again; if it continues, remove and re-add the media. (409)" }
-            else if code == 400 || code == 409 { message = uploadError.localizedDescription }
-            else { message = uploadError.localizedDescription + " (HTTP \(code))" }
-            return (message, false, "HTTP \(code); \(message)")
-        }
-        return (error.localizedDescription, false, "\(type(of: error)): \(error.localizedDescription)")
-    }
 }

@@ -47,7 +47,7 @@ final class LandmarkService: ObservableObject {
         components.queryItems = [URLQueryItem(name: "userEmail", value: userEmail)]
 
         guard let url = components.url else {
-            errorMessage = "Invalid URL."
+            errorMessage = "The map service address is invalid. Report this build. [MAP-URL]"
             return
         }
 
@@ -60,12 +60,12 @@ final class LandmarkService: ObservableObject {
 
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else {
-                errorMessage = "No response from server."
+                errorMessage = "The map service returned an unreadable response. Refresh the map. [MAP-RESPONSE]"
                 return
             }
             guard (200...299).contains(http.statusCode) else {
                 let body = String(data: data, encoding: .utf8) ?? ""
-                errorMessage = "Server error \(http.statusCode): \(body)"
+                errorMessage = LookSeeFailure.http(http.statusCode, body, "Load locations", "MAP", response: http).localizedDescription
                 return
             }
 
@@ -73,7 +73,7 @@ final class LandmarkService: ObservableObject {
             let decoded = try JSONDecoder().decode(BusinessLocationListResponse.self, from: data)
             landmarks = decoded.items
         } catch {
-            errorMessage = "Failed to load locations: \(error.localizedDescription)"
+            errorMessage = LookSeeFailure.local(error, "Load locations", "MAP").localizedDescription
         }
     }
     func fetchLandmarkById(landmarkId: String) async -> BusinessLocation? {

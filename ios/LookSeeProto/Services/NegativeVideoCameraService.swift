@@ -226,7 +226,7 @@ extension NegativeVideoCameraService: AVCaptureFileOutputRecordingDelegate {
                 let finishedSuccessfully = (error.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool) ?? false
 
                 if !finishedSuccessfully {
-                    self.errorMessage = "Failed to record video: \(error.localizedDescription)"
+                    self.errorMessage = "Reference recording stopped. Check available storage and camera access before recording again. [CAM-RECORD-\((error as NSError).code)]"
                     return
                 }
 

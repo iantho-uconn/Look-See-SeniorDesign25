@@ -162,9 +162,9 @@ enum BusinessPromotionServiceError: LocalizedError {
         case .notSignedIn:
             return "You must be signed in before managing promotions."
         case .tokensUnavailable:
-            return "Cognito tokens were unavailable."
+            return "LookSee couldn’t verify your account. Sign in again."
         case .badStatus(let statusCode, let body):
-            return "API error \(statusCode): \(body)"
+            return LookSeeFailure.http(statusCode, body, "Manage promotions", "PROMO").localizedDescription
         case .invalidRequestBody:
             return "Could not build the promotion request."
         }

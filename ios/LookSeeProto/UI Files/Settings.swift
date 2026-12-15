@@ -327,6 +327,13 @@ struct Settings: View {
                     }
                     .buttonStyle(.plain)
 
+                    #if DEBUG
+                    NavigationLink { LookSeeErrorSimulator() } label: {
+                        settingsRow(icon: "testtube.2", iconBg: .indigo, title: "Error Simulator", showDivider: true)
+                    }
+                    .buttonStyle(.plain)
+                    #endif
+
                     NavigationLink { Help() } label: { settingsRow(icon: "questionmark.circle.fill", iconBg: .orange, title: "Help & Support", showDivider: true) }
                     .buttonStyle(.plain)
                     
