@@ -87,7 +87,43 @@ final class UploadService: ObservableObject {
             case .invalidResponse: return String(localized: "The server returned an unexpected response. Please try again.")
             case .missingFile: return "The saved video is missing. Check the original recording."
             case .missingImageData: return String(localized: "The selected photo could not be prepared for upload.")
-
+            case .badStatus(let code, let msg):
+                if code == 401 {
+                    return String(localized: "Your login session expired. Tap Retry uploads, or sign out and sign back in if this continues.")
+                }
+                if code == 403 {
+                    let trimmed = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let data = trimmed.data(using: .utf8),
+                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let cleanMsg = (json["error"] as? String ?? json["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !cleanMsg.isEmpty {
+                        return cleanMsg
+                    }
+                    return String(localized: "Permission denied for this upload. (403)")
+                }
+                if code == 400 || code == 409 {
+                    let trimmed = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let data = trimmed.data(using: .utf8),
+                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let cleanMsg = (json["error"] as? String ?? json["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !cleanMsg.isEmpty {
+                        return cleanMsg
+                    }
+                    if !trimmed.isEmpty,
+                       trimmed.count <= 300,
+                       !trimmed.hasPrefix("<"),
+                       !trimmed.hasPrefix("{"),
+                       !trimmed.localizedCaseInsensitiveContains("<html"),
+                       !trimmed.localizedCaseInsensitiveContains("<!doctype") {
+                        return trimmed
+                    }
+                }
+                if code == 404 { return String(localized: "The upload service could not find the requested resource.") }
+                if code == 408 { return String(localized: "The upload request timed out. Please try again.") }
+                if code == 413 { return String(localized: "The selected media file is too large to upload.") }
+                if code == 429 { return String(localized: "Too many upload attempts were made. Please wait a moment and try again.") }
+                if code >= 500 { return String(localized: "The LookSee service is temporarily unavailable. Please try again shortly.") }
+                return String(localized: "The upload could not be completed. Server error \(code).")
             }
         }
     }
@@ -104,6 +140,8 @@ final class UploadService: ObservableObject {
         latitude: Double?,
         longitude: Double?,
         horizontalAccuracy: Double?,
+        altitude: Double? = nil,
+        verticalAccuracy: Double? = nil,
         videoURLs: [URL],
         image: UIImage?
     ) async throws -> PositiveSubmissionResult {
@@ -198,6 +236,8 @@ final class UploadService: ObservableObject {
                     latitude: latitude,
                     longitude: longitude,
                     horizontalAccuracy: horizontalAccuracy,
+                    altitude: altitude,
+                    verticalAccuracy: verticalAccuracy,
                     thumbnailS3Key: uploadedThumbKey,
                     nonce: UUID().uuidString
                 )
@@ -288,6 +328,8 @@ final class UploadService: ObservableObject {
                 latitude: latitude,
                 longitude: longitude,
                 horizontalAccuracy: horizontalAccuracy,
+                altitude: altitude,
+                verticalAccuracy: verticalAccuracy,
                 thumbnailS3Key: uploadedThumbKey,
                 nonce: UUID().uuidString
             )
@@ -430,8 +472,9 @@ final class UploadService: ObservableObject {
     ) async throws -> InitSubmissionResponse {
         await AppAttestGlobalLock.shared.acquire()
 
+        let freshToken = (try? await getCognitoIDToken()) ?? token
         if AppAttestService.shared.currentKeyId == nil && !hasReattested {
-            await AppAttestService.shared.reauthenticateAndRegisterDevice(idToken: token)
+            await AppAttestService.shared.reauthenticateAndRegisterDevice(idToken: freshToken)
         }
 
         let url = baseURL.appendingPathComponent("submissions").appendingPathComponent("init")
@@ -446,8 +489,7 @@ final class UploadService: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        try await addAuthorizationHeader(to: &request)
-        request.setValue(token, forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(freshToken)", forHTTPHeaderField: "Authorization")
 
         var activeRequest = requestBody
         if counterRetryCount > 0 || hasReattested {
@@ -494,7 +536,7 @@ final class UploadService: ObservableObject {
 
             if isKeyError && !hasReattested {
                 print("⚠️ [Upload Init] Key ID Mismatch / Unregistered Device. Re-attesting device...")
-                await AppAttestService.shared.reauthenticateAndRegisterDevice(idToken: token)
+                await AppAttestService.shared.reauthenticateAndRegisterDevice(idToken: freshToken)
                 await AppAttestGlobalLock.shared.release()
                 try await Task.sleep(nanoseconds: 250_000_000)
                 return try await initSubmission(
@@ -532,6 +574,26 @@ final class UploadService: ObservableObject {
         }
     }
 
+    private final class S3UploadProgressDelegate: NSObject, URLSessionTaskDelegate {
+        let onProgress: @Sendable (Double) -> Void
+
+        init(onProgress: @escaping @Sendable (Double) -> Void) {
+            self.onProgress = onProgress
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            didSendBodyData bytesSent: Int64,
+            totalBytesSent: Int64,
+            totalBytesExpectedToSend: Int64
+        ) {
+            guard totalBytesExpectedToSend > 0 else { return }
+            let fraction = Double(totalBytesSent) / Double(totalBytesExpectedToSend)
+            onProgress(min(max(fraction, 0), 1))
+        }
+    }
+
     private func postToS3(presignedPost: S3PresignedPost, contentType: String, videoURL: URL?, image: UIImage?) async throws {
         guard let url = URL(string: presignedPost.url) else { throw UploadError.invalidURL }
 
@@ -546,12 +608,16 @@ final class UploadService: ObservableObject {
         let boundary = "Boundary-\(UUID().uuidString)"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
-        var body = Data()
+        let tempBodyURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("s3_upload_\(UUID().uuidString).multipart")
+        FileManager.default.createFile(atPath: tempBodyURL.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: tempBodyURL) }
 
-        for (key, value) in presignedPost.fields {
-            body.append("--\(boundary)\r\n".data(using: .utf8)!)
-            body.append("Content-Disposition: form-data; name=\"\(key)\"\r\n\r\n".data(using: .utf8)!)
-            body.append("\(value)\r\n".data(using: .utf8)!)
+        let outHandle = try FileHandle(forWritingTo: tempBodyURL)
+        func writeString(_ s: String) throws {
+            if let data = s.data(using: .utf8) {
+                try outHandle.write(contentsOf: data)
+            }
         }
 
         if let videoURL = videoURL {
@@ -564,22 +630,61 @@ final class UploadService: ObservableObject {
             body.append("Content-Type: \(contentType)\r\n\r\n".data(using: .utf8)!)
             body.append(videoData)
             body.append("\r\n".data(using: .utf8)!)
+        do {
+            for (key, value) in presignedPost.fields {
+                try writeString("--\(boundary)\r\n")
+                try writeString("Content-Disposition: form-data; name=\"\(key)\"\r\n\r\n")
+                try writeString("\(value)\r\n")
+            }
 
-        } else if let image = image {
-            guard let imageData = image.jpegData(compressionQuality: 0.9) else { throw UploadError.missingImageData }
+            if let videoURL = videoURL {
+                guard FileManager.default.fileExists(atPath: videoURL.path) else { throw UploadError.noMediaSelected }
+                let filename = videoURL.lastPathComponent
+                try writeString("--\(boundary)\r\n")
+                try writeString("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n")
+                try writeString("Content-Type: \(contentType)\r\n\r\n")
 
-            body.append("--\(boundary)\r\n".data(using: .utf8)!)
-            body.append("Content-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\n".data(using: .utf8)!)
-            body.append("Content-Type: \(contentType)\r\n\r\n".data(using: .utf8)!)
-            body.append(imageData)
-            body.append("\r\n".data(using: .utf8)!)
-        } else {
-            throw UploadError.noMediaSelected
+                let inHandle = try FileHandle(forReadingFrom: videoURL)
+                defer { try? inHandle.close() }
+                let chunkSize = 1024 * 1024
+                while true {
+                    let chunk: Data = try autoreleasepool {
+                        try inHandle.read(upToCount: chunkSize) ?? Data()
+                    }
+                    if chunk.isEmpty { break }
+                    try outHandle.write(contentsOf: chunk)
+                }
+                try writeString("\r\n")
+            } else if let image = image {
+                guard let imageData = image.jpegData(compressionQuality: 0.9) else { throw UploadError.missingImageData }
+                try writeString("--\(boundary)\r\n")
+                try writeString("Content-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\n")
+                try writeString("Content-Type: \(contentType)\r\n\r\n")
+                try outHandle.write(contentsOf: imageData)
+                try writeString("\r\n")
+            } else {
+                throw UploadError.noMediaSelected
+            }
+
+            try writeString("--\(boundary)--\r\n")
+            try outHandle.close()
+        } catch {
+            try? outHandle.close()
+            throw error
         }
 
-        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+        let delegate = S3UploadProgressDelegate { [weak self] fraction in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.progress = 0.20 + (fraction * 0.65)
+            }
+        }
 
-        let (responseData, response) = try await URLSession.shared.upload(for: request, from: body)
+        let (responseData, response) = try await URLSession.shared.upload(
+            for: request,
+            fromFile: tempBodyURL,
+            delegate: delegate
+        )
         try validateS3Response(response, data: responseData)
     }
 
@@ -613,8 +718,8 @@ final class UploadService: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        try await addAuthorizationHeader(to: &request)
-        request.setValue(token, forHTTPHeaderField: "Authorization")
+        let freshToken = (try? await getCognitoIDToken()) ?? token
+        request.setValue("Bearer \(freshToken)", forHTTPHeaderField: "Authorization")
 
         var activeRequest = requestBody
         if counterRetryCount > 0 || hasReattested {
@@ -630,6 +735,8 @@ final class UploadService: ObservableObject {
                 latitude: requestBody.latitude,
                 longitude: requestBody.longitude,
                 horizontalAccuracy: requestBody.horizontalAccuracy,
+                altitude: requestBody.altitude,
+                verticalAccuracy: requestBody.verticalAccuracy,
                 thumbnailS3Key: requestBody.thumbnailS3Key,
                 nonce: UUID().uuidString
             )
@@ -668,7 +775,7 @@ final class UploadService: ObservableObject {
 
             if isKeyError && !hasReattested {
                 print("⚠️ [Upload Complete] Key ID Mismatch / Unregistered Device. Re-attesting device...")
-                await AppAttestService.shared.reauthenticateAndRegisterDevice(idToken: token)
+                await AppAttestService.shared.reauthenticateAndRegisterDevice(idToken: freshToken)
                 await AppAttestGlobalLock.shared.release()
                 try await Task.sleep(nanoseconds: 250_000_000)
                 try await completeSubmission(

@@ -111,7 +111,9 @@ class OfflineMediaManager: ObservableObject {
         shortDesc: String,
         userDesc: String?,
         negativeVideoURL: URL?,
-        isTier2: Bool = false
+        isTier2: Bool = false,
+        altitude: Double? = nil,
+        verticalAccuracy: Double? = nil
     ) async -> ArchivedMedia? {
         if let landmarkId, !landmarkId.isEmpty {
             VariableContainer.shared.markLandmarkProcessingNewData(landmarkId: landmarkId)
@@ -163,7 +165,9 @@ class OfflineMediaManager: ObservableObject {
                     savedDescription: shortDesc,
                     savedUserDescription: userDesc,
                     negativeVideoFileName: permanentNegName,
-                    isTier2: isTier2
+                    isTier2: isTier2,
+                    altitude: altitude,
+                    verticalAccuracy: verticalAccuracy
                 )
 
             } catch {
@@ -191,7 +195,9 @@ class OfflineMediaManager: ObservableObject {
         shortDesc: String,
         userDesc: String?,
         negativeVideoURL: URL?,
-        isTier2: Bool = false
+        isTier2: Bool = false,
+        altitude: Double? = nil,
+        verticalAccuracy: Double? = nil
     ) async -> ArchivedMedia? {
         if let landmarkId, !landmarkId.isEmpty {
             VariableContainer.shared.markLandmarkProcessingNewData(landmarkId: landmarkId)
@@ -238,7 +244,9 @@ class OfflineMediaManager: ObservableObject {
                     savedDescription: shortDesc,
                     savedUserDescription: userDesc,
                     negativeVideoFileName: permanentNegName,
-                    isTier2: isTier2
+                    isTier2: isTier2,
+                    altitude: altitude,
+                    verticalAccuracy: verticalAccuracy
                 )
             } catch {
                 print("❌ Failed to archive photo: \(error)")

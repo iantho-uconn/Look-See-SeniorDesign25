@@ -404,100 +404,7 @@ struct BusinessLandmarkDetailView: View {
                 }
 
                 // MARK: - Management
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionTitle("Management")
-
-                    VStack(spacing: 0) {
-                        Toggle(
-                            isOn: Binding(
-                                get: { displayedIsActive },
-                                set: { newValue in
-                                    displayedIsActive = newValue
-                                    displayedIsVisibleOnMap = newValue
-                                    scheduleManagementUpdate()
-                                }
-                            )
-                        ) {
-                            HStack(spacing: 12) {
-                                Image(systemName: displayedIsActive ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                    .font(.system(size: 20))
-                                    .foregroundStyle(displayedIsActive ? .green : .red)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Active Landmark")
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .foregroundStyle(.primary)
-                                    Text(displayedIsActive ? "Active · Scannable in AR" : "Inactive · Paused on AR & Map")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(displayedIsActive ? .green : .red)
-                                }
-                            }
-                        }
-                        .toggleStyle(RedGreenToggleStyle())
-                        .padding(16)
-
-                        Divider().padding(.leading, 50)
-
-                        let mapIsVisible = displayedIsActive && displayedIsVisibleOnMap
-                        Toggle(
-                            isOn: Binding(
-                                get: { mapIsVisible },
-                                set: { newValue in
-                                    displayedIsVisibleOnMap = newValue
-                                    scheduleManagementUpdate()
-                                }
-                            )
-                        ) {
-                            HStack(spacing: 12) {
-                                Image(systemName: mapIsVisible ? "map.fill" : "eye.slash.fill")
-                                    .font(.system(size: 20))
-                                    .foregroundStyle(mapIsVisible ? .green : .red)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Map Visibility")
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .foregroundStyle(.primary)
-                                    Text(mapIsVisible ? "Visible on Map" : "Hidden from Map")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(mapIsVisible ? .green : .red)
-                                }
-                            }
-                        }
-                        .toggleStyle(RedGreenToggleStyle())
-                        .disabled(!displayedIsActive)
-                        .opacity(displayedIsActive ? 1 : 0.5)
-                        .padding(16)
-
-                        Divider().padding(.leading, 50)
-
-                        Toggle(
-                            isOn: Binding(
-                                get: { displayedPromotionEnabled },
-                                set: { newValue in
-                                    displayedPromotionEnabled = newValue
-                                    scheduleManagementUpdate()
-                                }
-                            )
-                        ) {
-                            Label(
-                                displayedPromotionEnabled ? "Promotions Enabled" : "Promotions Disabled",
-                                systemImage: displayedPromotionEnabled ? "tag.fill" : "tag"
-                            )
-                            .foregroundStyle(displayedPromotionEnabled ? .orange : .secondary)
-                            .font(.system(size: 16, weight: .semibold))
-                        }
-                        .padding(16)
-                    }
-                    .background(Color(uiColor: .secondarySystemGroupedBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .shadow(color: .black.opacity(0.03), radius: 8, x: 0, y: 2)
-                    .padding(.horizontal)
-
-                    if let managementErrorMessage {
-                        Text(managementErrorMessage)
-                            .font(.footnote.bold())
-                            .foregroundColor(.red)
-                            .padding(.horizontal, 20)
-                    }
-                }
+                managementSection
 
                 // MARK: - Promotions
                 VStack(alignment: .leading, spacing: 8) {
@@ -1170,6 +1077,124 @@ struct BusinessLandmarkDetailView: View {
             appealErrorMessage = sanitizedErrorMessage(error) ?? "Could not submit your review request. Please try again."
         }
         isSubmittingAppeal = false
+    }
+
+    private var managementSection: some View {
+        let isTrained = currentLandmark.isAlreadyTrained
+        let effectiveActive = isTrained && displayedIsActive
+        let mapIsVisible = effectiveActive && displayedIsVisibleOnMap
+
+        let activeIconName: String = !isTrained ? "clock.fill" : (effectiveActive ? "checkmark.circle.fill" : "xmark.circle.fill")
+        let activeTintColor: Color = !isTrained ? Color.secondary : (effectiveActive ? Color.green : Color.red)
+        let activeSubtitle: String = !isTrained
+            ? "Not trained yet · Available once active"
+            : (effectiveActive ? "Active · Scannable in AR" : "Inactive · Paused on AR & Map")
+
+        let mapIconName: String = mapIsVisible ? "map.fill" : "eye.slash.fill"
+        let mapTintColor: Color = !isTrained ? Color.secondary : (mapIsVisible ? Color.green : Color.red)
+        let mapSubtitle: String = !isTrained
+            ? "Hidden from Map · Available once trained"
+            : (mapIsVisible ? "Visible on Map" : "Hidden from Map")
+
+        let promoTintColor: Color = displayedPromotionEnabled ? Color.orange : Color.secondary
+
+        let activeBinding = Binding<Bool>(
+            get: { effectiveActive },
+            set: { newValue in
+                guard isTrained else { return }
+                displayedIsActive = newValue
+                displayedIsVisibleOnMap = newValue
+                scheduleManagementUpdate()
+            }
+        )
+
+        let mapBinding = Binding<Bool>(
+            get: { mapIsVisible },
+            set: { newValue in
+                guard effectiveActive else { return }
+                displayedIsVisibleOnMap = newValue
+                scheduleManagementUpdate()
+            }
+        )
+
+        let promoBinding = Binding<Bool>(
+            get: { displayedPromotionEnabled },
+            set: { newValue in
+                displayedPromotionEnabled = newValue
+                scheduleManagementUpdate()
+            }
+        )
+
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("Management")
+
+            VStack(spacing: 0) {
+                Toggle(isOn: activeBinding) {
+                    HStack(spacing: 12) {
+                        Image(systemName: activeIconName)
+                            .font(.system(size: 20))
+                            .foregroundStyle(activeTintColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Active Landmark")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Text(activeSubtitle)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(activeTintColor)
+                        }
+                    }
+                }
+                .toggleStyle(RedGreenToggleStyle())
+                .disabled(!isTrained)
+                .opacity(isTrained ? 1 : 0.5)
+                .padding(16)
+
+                Divider().padding(.leading, 50)
+
+                Toggle(isOn: mapBinding) {
+                    HStack(spacing: 12) {
+                        Image(systemName: mapIconName)
+                            .font(.system(size: 20))
+                            .foregroundStyle(mapTintColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Map Visibility")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Text(mapSubtitle)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(mapTintColor)
+                        }
+                    }
+                }
+                .toggleStyle(RedGreenToggleStyle())
+                .disabled(!effectiveActive)
+                .opacity(effectiveActive ? 1 : 0.5)
+                .padding(16)
+
+                Divider().padding(.leading, 50)
+
+                Toggle(isOn: promoBinding) {
+                    Label(
+                        displayedPromotionEnabled ? "Promotions Enabled" : "Promotions Disabled",
+                        systemImage: displayedPromotionEnabled ? "tag.fill" : "tag"
+                    )
+                    .foregroundStyle(promoTintColor)
+                    .font(.system(size: 16, weight: .semibold))
+                }
+                .padding(16)
+            }
+            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: .black.opacity(0.03), radius: 8, x: 0, y: 2)
+            .padding(.horizontal)
+
+            if let managementErrorMessage {
+                Text(managementErrorMessage)
+                    .font(.footnote.bold())
+                    .foregroundColor(.red)
+                    .padding(.horizontal, 20)
+            }
+        }
     }
 
     private func sectionTitle(_ title: String) -> some View {

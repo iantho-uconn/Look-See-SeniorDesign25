@@ -12,11 +12,14 @@ import CryptoKit
 extension Notification.Name {
     static let lookSeeModerationPushReceived = Notification.Name("LookSeeModerationPushReceived")
     static let lookSeeModerationPushTapped = Notification.Name("LookSeeModerationPushTapped")
+    static let lookSeeDuplicateWarningPushTapped = Notification.Name("LookSeeDuplicateWarningPushTapped")
 }
 
 class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     
     private static let cachedTokenKey = "LookSee_CachedAPNsDeviceToken"
+    static var pendingDuplicateWarningLandmarkId: String?
+    static var isBusinessLandmarksVisible: Bool = false
     
     func application(
         _ application: UIApplication,
@@ -46,7 +49,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     ) {
         let userInfo = notification.request.content.userInfo
         if let type = userInfo["notificationType"] as? String,
-           ["LANDMARK_REJECTED", "APPEAL_APPROVED", "APPEAL_DENIED"].contains(type) {
+           ["LANDMARK_REJECTED", "APPEAL_APPROVED", "APPEAL_DENIED", "DUPLICATE_WARNING"].contains(type) {
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .lookSeeModerationPushReceived, object: nil, userInfo: userInfo)
             }
@@ -60,10 +63,17 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let userInfo = response.notification.request.content.userInfo
-        if let type = userInfo["notificationType"] as? String,
-           ["LANDMARK_REJECTED", "APPEAL_APPROVED", "APPEAL_DENIED"].contains(type) {
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(name: .lookSeeModerationPushTapped, object: nil, userInfo: userInfo)
+        if let type = userInfo["notificationType"] as? String {
+            if type == "DUPLICATE_WARNING" {
+                let targetId = userInfo["landmarkId"] as? String
+                DispatchQueue.main.async {
+                    Self.pendingDuplicateWarningLandmarkId = targetId
+                    NotificationCenter.default.post(name: .lookSeeDuplicateWarningPushTapped, object: nil, userInfo: userInfo)
+                }
+            } else if ["LANDMARK_REJECTED", "APPEAL_APPROVED", "APPEAL_DENIED"].contains(type) {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .lookSeeModerationPushTapped, object: nil, userInfo: userInfo)
+                }
             }
         }
         completionHandler()

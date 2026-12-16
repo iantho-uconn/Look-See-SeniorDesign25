@@ -80,6 +80,13 @@ struct BusinessLandmark: Codable, Identifiable, Hashable {
     let appealSubmittedAt: Int?
     let tokenHoldStatus: String?
 
+    // Altitude & Same-Owner Duplicate Warning Fields
+    let altitude: Double?
+    let duplicateWarningLandmarkId: String?
+    let duplicateWarningLabel: String?
+    var duplicateWarningDismissed: Bool?
+    let duplicateWarningAt: Int?
+
     init(
         landmarkId: String,
         label: String,
@@ -111,7 +118,12 @@ struct BusinessLandmark: Codable, Identifiable, Hashable {
         appealMessage: String? = nil,
         appealTicketId: String? = nil,
         appealSubmittedAt: Int? = nil,
-        tokenHoldStatus: String? = nil
+        tokenHoldStatus: String? = nil,
+        altitude: Double? = nil,
+        duplicateWarningLandmarkId: String? = nil,
+        duplicateWarningLabel: String? = nil,
+        duplicateWarningDismissed: Bool? = nil,
+        duplicateWarningAt: Int? = nil
     ) {
         self.landmarkId = landmarkId
         self.label = label
@@ -144,6 +156,11 @@ struct BusinessLandmark: Codable, Identifiable, Hashable {
         self.appealTicketId = appealTicketId
         self.appealSubmittedAt = appealSubmittedAt
         self.tokenHoldStatus = tokenHoldStatus
+        self.altitude = altitude
+        self.duplicateWarningLandmarkId = duplicateWarningLandmarkId
+        self.duplicateWarningLabel = duplicateWarningLabel
+        self.duplicateWarningDismissed = duplicateWarningDismissed
+        self.duplicateWarningAt = duplicateWarningAt
     }
 
     var id: String { landmarkId }
@@ -216,6 +233,18 @@ struct BusinessLandmark: Codable, Identifiable, Hashable {
             return "Promotion enabled"
         }
         return "No active promotion"
+    }
+
+    var hasActiveDuplicateWarning: Bool {
+        guard duplicateWarningDismissed != true else { return false }
+        let matchedName = duplicateWarningLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let matchedId = duplicateWarningLandmarkId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !matchedName.isEmpty || !matchedId.isEmpty
+    }
+
+    var duplicateWarningDisplayLabel: String {
+        let matchedName = duplicateWarningLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return matchedName.isEmpty ? "an existing landmark" : matchedName
     }
 }
 
@@ -337,15 +366,16 @@ private struct PositiveUploadCompleteBody: Encodable {
 }
 
 private struct BusinessLandmarkPatchBody: Encodable {
-    let displayName: String?
-    let shortDescription: String?
-    let websiteUrl: String?
-    let thumbnailUrl: String?
-    let latitude: Double?
-    let longitude: Double?
-    let isActive: Bool?
-    let isVisibleOnMap: Bool?
-    let promotionEnabled: Bool?
+    var displayName: String? = nil
+    var shortDescription: String? = nil
+    var websiteUrl: String? = nil
+    var thumbnailUrl: String? = nil
+    var latitude: Double? = nil
+    var longitude: Double? = nil
+    var isActive: Bool? = nil
+    var isVisibleOnMap: Bool? = nil
+    var promotionEnabled: Bool? = nil
+    var duplicateWarningDismissed: Bool? = nil
 }
 
 private struct BusinessLandmarkDeleteBody: Encodable {
@@ -626,6 +656,15 @@ final class BusinessLandmarkService {
         return try await updateThumbnailUrl(
             landmarkId: landmarkId,
             thumbnailUrl: finalImageUrl
+        )
+    }
+
+    func dismissDuplicateWarning(
+        landmarkId: String
+    ) async throws -> BusinessLandmark {
+        return try await patchBusinessLandmark(
+            landmarkId: landmarkId,
+            body: BusinessLandmarkPatchBody(duplicateWarningDismissed: true)
         )
     }
 

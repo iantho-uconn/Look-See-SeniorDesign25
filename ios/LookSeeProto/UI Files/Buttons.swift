@@ -339,6 +339,14 @@ struct Buttons: View {
             }
             
             checkForGlobalNotifications()
+            if AppDelegate.pendingDuplicateWarningLandmarkId != nil && !AppDelegate.isBusinessLandmarksVisible {
+                showMyLandmarksFromAlert = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .lookSeeDuplicateWarningPushTapped)) { _ in
+            if !AppDelegate.isBusinessLandmarksVisible {
+                showMyLandmarksFromAlert = true
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CheckGlobalNotifications"))) { _ in
             if currentTab == 0 && !showGenericNotification {
