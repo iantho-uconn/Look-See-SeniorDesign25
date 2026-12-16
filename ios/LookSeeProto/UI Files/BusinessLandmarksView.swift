@@ -86,9 +86,44 @@ struct BusinessLandmarksView: View {
 
     // MARK: - Split Modifier Chains
 
+    @ViewBuilder
+    private var refreshFeedback: some View {
+        if let message = viewModel.refreshError {
+            if viewModel.landmarks.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Couldn’t load landmarks.")
+                        .font(.headline)
+                    Text(message).font(.footnote).textSelection(.enabled)
+                    Button("Try again") {
+                        Task { await refreshLandmarksAndSearchIndex(manual: true) }
+                    }
+                    .disabled(viewModel.isLoading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+            } else {
+                HStack {
+                    Text("Couldn’t refresh. Showing saved landmarks.")
+                        .font(.footnote)
+                    Spacer()
+                    Button {
+                        viewModel.dismissRefreshError()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Dismiss refresh message")
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 20)
+            }
+        }
+    }
+
     private var scrollContent: some View {
         ScrollView {
             LazyVStack(spacing: 24) {
+                refreshFeedback
                 pendingUploadsSection
                 moderationReviewSection
                 processingNewDataSection
@@ -106,7 +141,7 @@ struct BusinessLandmarksView: View {
         .animation(.default, value: offlineManager.archivedItems.isEmpty)
         .animation(.default, value: processingNewDataLandmarks.map(\.landmarkId))
         .refreshable {
-            await refreshLandmarksAndSearchIndex()
+            await refreshLandmarksAndSearchIndex(manual: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: .lookSeeModerationPushReceived)) { _ in
             Task { await refreshLandmarksAndSearchIndex() }
@@ -140,8 +175,9 @@ struct BusinessLandmarksView: View {
             )
             .task {
                 if !hasLoadedOnce {
-                    hasLoadedOnce = true
                     await viewModel.loadLandmarks()
+                    guard !Task.isCancelled else { return }
+                    hasLoadedOnce = !viewModel.landmarks.isEmpty || viewModel.refreshError == nil
                     NotificationCenter.default.post(name: Notification.Name("CheckGlobalNotifications"), object: nil)
                 }
                 if let pendingId = AppDelegate.pendingDuplicateWarningLandmarkId {
@@ -442,7 +478,7 @@ struct BusinessLandmarksView: View {
             }
 
             if let error = viewModel.errorMessage {
-                Text("Couldn’t refresh landmarks. " + error)
+                Text(error)
                     .font(.footnote).foregroundStyle(.red).padding(.horizontal, 20)
                     .textSelection(.enabled)
             }
@@ -454,7 +490,7 @@ struct BusinessLandmarksView: View {
     private var activeLandmarksListContent: some View {
         if viewModel.isLoading && viewModel.landmarks.isEmpty {
             loadingView
-        } else if viewModel.landmarks.isEmpty && viewModel.errorMessage != nil {
+        } else if viewModel.landmarks.isEmpty && (viewModel.errorMessage != nil || viewModel.refreshError != nil) {
             EmptyView()
         } else if viewModel.landmarks.isEmpty {
             Text("No active business landmarks.")
@@ -739,8 +775,8 @@ struct BusinessLandmarksView: View {
         NotificationCenter.default.post(name: Notification.Name("CheckGlobalNotifications"), object: nil)
     }
 
-    @MainActor private func refreshLandmarksAndSearchIndex() async {
-        await viewModel.refresh()
+    @MainActor private func refreshLandmarksAndSearchIndex(manual: Bool = false) async {
+        await viewModel.refresh(manual: manual)
         NotificationCenter.default.post(name: Notification.Name("CheckGlobalNotifications"), object: nil)
     }
 
@@ -769,7 +805,7 @@ struct BusinessLandmarksView: View {
     private var refreshToolbarButton: some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            Task { await refreshLandmarksAndSearchIndex() }
+            Task { await refreshLandmarksAndSearchIndex(manual: true) }
         } label: {
             Image(systemName: "arrow.clockwise")
                 .font(.system(size: 18, weight: .bold))

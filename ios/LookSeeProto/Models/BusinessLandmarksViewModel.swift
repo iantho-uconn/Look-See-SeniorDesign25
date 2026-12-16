@@ -14,6 +14,31 @@ final class BusinessLandmarksViewModel: ObservableObject {
     @Published private(set) var isLoading = false
     @Published var errorMessage: String?
 
+    @Published private(set) var refreshError: String?
+    private var warningTimer: Task<Void, Never>?
+
+    func dismissRefreshError() {
+        warningTimer?.cancel()
+        warningTimer = nil
+        refreshError = nil
+    }
+
+    private func isTransientRefreshError(_ error: Error) -> Bool {
+        if let network = error as? URLError {
+            switch network.code {
+            case .notConnectedToInternet, .timedOut, .networkConnectionLost,
+                 .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                return true
+            default: return false
+            }
+        }
+        if let serviceError = error as? BusinessLandmarkServiceError,
+           case let .badStatus(status, _) = serviceError {
+            return status == 408 || status == 429 || (500...599).contains(status)
+        }
+        return false
+    }
+
     private let service: BusinessLandmarkService
     private let cacheKey = BusinessLandmarksViewModel.cacheKey
     private var pendingDuplicateDismissalIds: Set<String> = []
@@ -34,6 +59,7 @@ final class BusinessLandmarksViewModel: ObservableObject {
         NotificationCenter.default.publisher(for: Self.didClearCacheNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
+                self?.dismissRefreshError()
                 self?.landmarks = []
                 self?.errorMessage = nil
             }
@@ -64,14 +90,17 @@ final class BusinessLandmarksViewModel: ObservableObject {
         }
     }
 
-    func loadLandmarks() async {
-        guard !isLoading else { return }
+    func loadLandmarks(manual: Bool = false) async {
+        guard !Task.isCancelled, !isLoading else { return }
 
         isLoading = true
-        errorMessage = nil
+        defer { isLoading = false }
+        if manual { dismissRefreshError() }
 
         do {
             let response = try await service.fetchBusinessLandmarks()
+            try Task.checkCancellation()
+            dismissRefreshError()
             var sorted = response.items.sorted {
                 $0.effectiveDisplayName.localizedCaseInsensitiveCompare($1.effectiveDisplayName) == .orderedAscending
             }
@@ -84,16 +113,31 @@ final class BusinessLandmarksViewModel: ObservableObject {
             saveToCache(sorted)
             VariableContainer.shared.reconcileProcessingNewData(with: sorted)
         } catch {
-            errorMessage = (error as? BusinessLandmarkServiceError)?.localizedDescription
-                ?? LookSeeFailure.local(error, "Load landmarks", "LIST").localizedDescription
-            print("⚠️ API fetch failed: \(error.localizedDescription)")
-        }
+            let nsError = error as NSError
+            guard !Task.isCancelled, !(error is CancellationError),
+                  !(nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
+            else { return }
 
-        isLoading = false
+            let message = (error as? BusinessLandmarkServiceError)?.localizedDescription
+                ?? LookSeeFailure.local(error, "Load landmarks", "LIST").localizedDescription
+            print("Landmark refresh failed: \(message)")
+            if !manual && !landmarks.isEmpty && isTransientRefreshError(error) { return }
+
+            dismissRefreshError()
+            refreshError = message
+            if manual && !landmarks.isEmpty {
+                warningTimer = Task { [weak self] in
+                    do { try await Task.sleep(nanoseconds: 6_000_000_000) }
+                    catch { return }
+                    guard !Task.isCancelled else { return }
+                    self?.refreshError = nil
+                }
+            }
+        }
     }
 
-    func refresh() async {
-        await loadLandmarks()
+    func refresh(manual: Bool = false) async {
+        await loadLandmarks(manual: manual)
     }
 
     func dismissDuplicateWarningOptimistically(for landmark: BusinessLandmark) {
