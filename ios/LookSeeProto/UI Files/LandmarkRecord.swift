@@ -858,6 +858,8 @@ struct LandmarkRecord: View {
     private func saveToArchiveFromForm() {
         let lat = effectiveLatitude ?? 0.0
         let lon = effectiveLongitude ?? 0.0
+        let alt = hasAdjustedLocation ? nil : locationManager.altitude
+        let vAcc = hasAdjustedLocation ? nil : locationManager.verticalAccuracy
         let idToSave = businessLandmarkId ?? makeBusinessLandmarkId()
 
         Task.detached {
@@ -868,9 +870,9 @@ struct LandmarkRecord: View {
             let negURL = await MainActor.run { capturedNegativeVideo?.fileURL }
 
             if let firstURL = firstURL {
-                _ = await OfflineMediaManager.shared.archiveVideo(tempURL: firstURL, lat: lat, lon: lon, landmarkId: idToSave, label: lbl, shortDesc: desc, userDesc: nil, negativeVideoURL: negURL, isTier2: false)
+                _ = await OfflineMediaManager.shared.archiveVideo(tempURL: firstURL, lat: lat, lon: lon, landmarkId: idToSave, label: lbl, shortDesc: desc, userDesc: nil, negativeVideoURL: negURL, isTier2: false, altitude: alt, verticalAccuracy: vAcc)
             } else if let img = img {
-                _ = await OfflineMediaManager.shared.archivePhoto(image: img, lat: lat, lon: lon, landmarkId: idToSave, label: lbl, shortDesc: desc, userDesc: nil, negativeVideoURL: negURL, isTier2: false)
+                _ = await OfflineMediaManager.shared.archivePhoto(image: img, lat: lat, lon: lon, landmarkId: idToSave, label: lbl, shortDesc: desc, userDesc: nil, negativeVideoURL: negURL, isTier2: false, altitude: alt, verticalAccuracy: vAcc)
             }
         }
     }

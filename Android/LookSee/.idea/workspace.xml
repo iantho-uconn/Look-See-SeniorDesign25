@@ -23,24 +23,12 @@
   <component name="ChangeListManager">
     <list default="true" id="07f21855-e7c7-4afa-a99c-977bf161748a" name="Changes" comment="">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/AndroidManifest.xml" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/AndroidManifest.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/MainActivity.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/MainActivity.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/models/BusinessLandmarkService.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/models/BusinessLandmarkService.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/models/LiveLandmarkInfoService.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/models/LiveLandmarkInfoService.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/models/NearbyLandmarkService.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/models/NearbyLandmarkService.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/models/SubmissionModels.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/models/SubmissionModels.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/models/SuppressionCache.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/models/SuppressionCache.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/models/UploadService.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/models/UploadService.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/BusinessLandmarkDetailView.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/BusinessLandmarkDetailView.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/BusinessLandmarksView.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/BusinessLandmarksView.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/HistoryView.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/HistoryView.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/LandmarkLocationPickerView.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/LandmarkLocationPickerView.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/LandmarkMapView.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/LandmarkMapView.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/LandmarkScan.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/LandmarkScan.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/PopUp.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/PopUp.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/Settings.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/Settings.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/VariableContainer.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/uifiles/VariableContainer.kt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/viewmodels/AuthViewModel.kt" beforeDir="false" afterPath="$PROJECT_DIR$/app/src/main/java/looksee/angelll/com/viewmodels/AuthViewModel.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../../ios/LookSeeProto/ITlo.gpx" beforeDir="false" afterPath="$PROJECT_DIR$/../../ios/LookSeeProto/ITlo.gpx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../../ios/LookSeeProto/LookSeeProto.xcodeproj/xcshareddata/xcschemes/LookSeeProto 1.xcscheme" beforeDir="false" afterPath="$PROJECT_DIR$/../../ios/LookSeeProto/LookSeeProto.xcodeproj/xcshareddata/xcschemes/LookSeeProto 1.xcscheme" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../../ios/LookSeeProto/LookSeeProto.xcodeproj/xcshareddata/xcschemes/LookSeeProto 2.xcscheme" beforeDir="false" afterPath="$PROJECT_DIR$/../../ios/LookSeeProto/LookSeeProto.xcodeproj/xcshareddata/xcschemes/LookSeeProto 2.xcscheme" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../../ios/LookSeeProto/LookSeeProto.xcodeproj/xcshareddata/xcschemes/LookSeeProto 4.xcscheme" beforeDir="false" afterPath="$PROJECT_DIR$/../../ios/LookSeeProto/LookSeeProto.xcodeproj/xcshareddata/xcschemes/LookSeeProto 4.xcscheme" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../../ios/LookSeeProto/LookSeeProto.xcodeproj/xcshareddata/xcschemes/LookSeeProtoTests 1.xcscheme" beforeDir="false" afterPath="$PROJECT_DIR$/../../ios/LookSeeProto/LookSeeProto.xcodeproj/xcshareddata/xcschemes/LookSeeProtoTests 1.xcscheme" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../../ios/LookSeeProto/LookSeeProto.xcodeproj/xcshareddata/xcschemes/LookSeeProtoTests.xcscheme" beforeDir="false" afterPath="$PROJECT_DIR$/../../ios/LookSeeProto/LookSeeProto.xcodeproj/xcshareddata/xcschemes/LookSeeProtoTests.xcscheme" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -50,7 +38,7 @@
   <component name="ClangdSettings">
     <option name="formatViaClangd" value="false" />
   </component>
-  <component name="ExecutionTargetManager" SELECTED_TARGET="device_and_snapshot_combo_box_target[LocalEmulator::path=/Users/ian/.android/avd/Pixel_8.avd]" />
+  <component name="ExecutionTargetManager" SELECTED_TARGET="device_and_snapshot_combo_box_target[LocalEmulator::path=/Users/angelslookseemac/.android/avd/Pixel_8.avd]" />
   <component name="ExternalProjectsData">
     <projectState path="$PROJECT_DIR$">
       <ProjectState />
@@ -139,7 +127,7 @@
     &quot;cf.first.check.clang-format&quot;: &quot;false&quot;,
     &quot;cidr.known.project.marker&quot;: &quot;true&quot;,
     &quot;com.google.services.firebase.aqiPopupShown&quot;: &quot;true&quot;,
-    &quot;git-widget-placeholder&quot;: &quot;android-admob-banner&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;10-30-without-toggle&quot;,
     &quot;kotlin-language-version-configured&quot;: &quot;true&quot;,
     &quot;project.structure.last.edited&quot;: &quot;Modules&quot;,
     &quot;project.structure.proportion&quot;: &quot;0.17&quot;,

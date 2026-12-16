@@ -614,13 +614,15 @@ struct Tier2LandmarkRecord: View {
     private func saveToArchiveFromPrompt() {
         let lat = pendingArchiveLocation?.latitude ?? locationManager.latitude ?? 0.0
         let lon = pendingArchiveLocation?.longitude ?? locationManager.longitude ?? 0.0
+        let alt = locationManager.altitude
+        let vAcc = locationManager.verticalAccuracy
         let id = selectedLandmark?.landmarkId
         let label = selectedLandmark?.label ?? "Tier 2 Media"
         let desc = selectedLandmark?.shortDescription ?? ""
         let negURL = capturedNegativeVideo?.fileURL
         Task.detached {
             let urlToSave = await MainActor.run { pendingArchiveURL }
-            if let url = urlToSave { _ = await OfflineMediaManager.shared.archiveVideo(tempURL: url, lat: lat, lon: lon, landmarkId: id, label: label, shortDesc: desc, userDesc: nil, negativeVideoURL: negURL, isTier2: true) }
+            if let url = urlToSave { _ = await OfflineMediaManager.shared.archiveVideo(tempURL: url, lat: lat, lon: lon, landmarkId: id, label: label, shortDesc: desc, userDesc: nil, negativeVideoURL: negURL, isTier2: true, altitude: alt, verticalAccuracy: vAcc) }
             await MainActor.run { discardPendingMedia(); statusText = "Media securely saved to Offline Archive." }
         }
     }
@@ -629,12 +631,14 @@ struct Tier2LandmarkRecord: View {
         guard let selectedLandmark, let url = pickedVideoURL else { return }
         let lat = extractedLatitude ?? locationManager.latitude ?? 0.0
         let lon = extractedLongitude ?? locationManager.longitude ?? 0.0
+        let alt = locationManager.altitude
+        let vAcc = locationManager.verticalAccuracy
         let lId = selectedLandmark.landmarkId
         let lLabel = selectedLandmark.label
         let sDesc = selectedLandmark.shortDescription
         let negURL = capturedNegativeVideo?.fileURL
         Task.detached {
-            _ = await OfflineMediaManager.shared.archiveVideo(tempURL: url, lat: lat, lon: lon, landmarkId: lId, label: lLabel, shortDesc: sDesc, userDesc: nil, negativeVideoURL: negURL, isTier2: true)
+            _ = await OfflineMediaManager.shared.archiveVideo(tempURL: url, lat: lat, lon: lon, landmarkId: lId, label: lLabel, shortDesc: sDesc, userDesc: nil, negativeVideoURL: negURL, isTier2: true, altitude: alt, verticalAccuracy: vAcc)
             await MainActor.run { clearScreen(); statusText = "Media securely saved to Upload Queue." }
         }
     }
@@ -659,7 +663,7 @@ struct Tier2LandmarkRecord: View {
         Task {
             await vm.fetchUserEmail(); let idToken = await vm.fetchIdToken()
             do {
-                _ = try await uploadService.upload(idToken: idToken, label: selectedLandmark.label, landmarkId: selectedLandmark.landmarkId, landmarkLabel: selectedLandmark.label, shortDescription: selectedLandmark.shortDescription, userDescription: nil, latitude: extractedLatitude ?? locationManager.latitude, longitude: extractedLongitude ?? locationManager.longitude, horizontalAccuracy: locationManager.horizontalAccuracy, videoURLs: [url], image: nil)
+                _ = try await uploadService.upload(idToken: idToken, label: selectedLandmark.label, landmarkId: selectedLandmark.landmarkId, landmarkLabel: selectedLandmark.label, shortDescription: selectedLandmark.shortDescription, userDescription: nil, latitude: extractedLatitude ?? locationManager.latitude, longitude: extractedLongitude ?? locationManager.longitude, horizontalAccuracy: locationManager.horizontalAccuracy, altitude: locationManager.altitude, verticalAccuracy: locationManager.verticalAccuracy, videoURLs: [url], image: nil)
                 if let negativeVideo = capturedNegativeVideo { _ = try await hardNegativeUploadService.upload(landmarkId: selectedLandmark.landmarkId, idToken: idToken, video: negativeVideo) }
                 clearScreen(); statusText = "Media uploaded successfully."
             } catch { print("Tier-2 upload failed:", error.localizedDescription) }

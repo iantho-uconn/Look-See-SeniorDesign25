@@ -51,6 +51,27 @@ enum VideoMerger {
             guard seconds.isFinite, seconds >= minimumDuration else {
                 throw VideoMergeError.tooShort(actual: seconds, minimum: minimumDuration)
             }
+
+            let fileSize = (try? urls[0].resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            let maxUncompressedBytes = 20 * 1024 * 1024
+            guard fileSize > maxUncompressedBytes else {
+                return urls[0]
+            }
+
+            let outputURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString + "_compressed.mov")
+            if FileManager.default.fileExists(atPath: outputURL.path) {
+                try? FileManager.default.removeItem(at: outputURL)
+            }
+            if let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1280x720) {
+                exporter.outputURL = outputURL
+                exporter.outputFileType = .mov
+                exporter.shouldOptimizeForNetworkUse = true
+                await exporter.export()
+                if exporter.status == .completed {
+                    return outputURL
+                }
+            }
             return urls[0]
         }
 

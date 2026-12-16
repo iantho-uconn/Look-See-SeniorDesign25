@@ -477,16 +477,23 @@ def _run_vision_junk_check(sample_jpegs, label):
 
     model_id = os.environ.get("MODERATION_VISION_MODEL_ID", "amazon.nova-lite-v1:0")
     prompt = (
-        f"You are a safety and quality screener for LookSee, a mobile app where local businesses "
-        f"and creators register physical landmarks (claimed name: '{label}').\n"
-        "Review these video frames and decide if the submission should be APPROVED or REJECTED.\n"
-        "REJECT (approved=false) ONLY if:\n"
-        "1. INAPPROPRIATE_MEDIA: shows poop/feces, bodily fluids, nudity, sexual content, gore, hate symbols, or graphic/offensive material.\n"
-        "2. JUNK_MEDIA: clearly NOT a real physical landmark/storefront/sign/monument/display/point-of-interest — "
-        "for example: a blank wall, ceiling, floor, pitch-black/pocket footage, random household trash, a close-up selfie/face, or completely unreadable blur.\n"
-        "APPROVE (approved=true) if the frames show a real building, storefront, shop sign, interior feature, mural, statue, boat/vehicle landmark, or recognizable physical object/location.\n"
-        'Respond with ONLY raw JSON: {"approved": true} OR '
-        '{"approved": false, "category": "INAPPROPRIATE_MEDIA"|"JUNK_MEDIA", "reason": "<one polite sentence explaining why to the user>"}'
+        f"You are a strict vision screener for LookSee, a landmark and venue-exhibit scanning app "
+        f"(claimed name: '{label}').\n"
+        "Judge strictly by what is ACTUALLY visible in the image(s)—ignore the claimed name if it contradicts the image.\n"
+        "First identify the primary subject, then evaluate these boolean flags:\n"
+        "- is_human_subject: true if a person, human face, selfie, portrait, or human body part is the primary subject.\n"
+        "- is_household_pet: true if the primary subject is a domestic pet (such as a dog, puppy, cat, kitten, or home pet).\n"
+        "REJECT (approved=false) if:\n"
+        "1. INAPPROPRIATE_MEDIA: poop/feces, bodily fluids, nudity, sexual content, gore, hate symbols, or graphic/offensive material.\n"
+        "2. JUNK_MEDIA: is_human_subject is true, OR is_household_pet is true, OR a transient wild animal outdoors in open streets/nature, "
+        "OR a blank wall, ceiling, floor, pitch-black/pocket footage, random household trash, or completely unreadable blur.\n"
+        "APPROVE (approved=true) ONLY if is_human_subject is false AND is_household_pet is false AND the image shows either:\n"
+        "- a real physical landmark, building, storefront, sign, interior feature, mural, statue, boat/vehicle landmark, or recognizable venue object/display; OR\n"
+        "- a non-pet exhibit animal (fish, marine life, shark, jellyfish, reptile, amphibian, arachnid/spider, insect, exotic zoo animal, or bird) "
+        "in an aquarium tank, terrarium, vivarium, zoo enclosure, or cage/habitat (including close-up shots or dim red/blue exhibit lighting).\n"
+        'Respond with ONLY raw JSON matching this exact schema: '
+        '{"subject": "<3-8 words>", "is_human_subject": false, "is_household_pet": false, '
+        '"approved": true, "category": "NONE"|"INAPPROPRIATE_MEDIA"|"JUNK_MEDIA", "reason": "<one polite sentence if rejected, else empty string>"}'
     )
     content = [{"image": {"format": "jpeg", "source": {"bytes": b}}} for b in sample_jpegs[:3]]
     content.append({"text": prompt})
@@ -495,33 +502,49 @@ def _run_vision_junk_check(sample_jpegs, label):
         resp = moderation_bedrock_client.converse(
             modelId=model_id,
             messages=[{"role": "user", "content": content}],
-            inferenceConfig={"maxTokens": 140, "temperature": 0.0},
+            inferenceConfig={"maxTokens": 220, "temperature": 0.0},
         )
         parsed = _parse_json_object(resp["output"]["message"]["content"][0]["text"])
-        if parsed and parsed.get("approved") is False:
+        is_human = bool(parsed and parsed.get("is_human_subject") is True)
+        is_pet = bool(parsed and parsed.get("is_household_pet") is True)
+        if parsed and (parsed.get("approved") is False or is_human or is_pet):
             cat = str(parsed.get("category") or "JUNK_MEDIA").strip().upper()
             if cat not in ("INAPPROPRIATE_MEDIA", "JUNK_MEDIA"):
                 cat = "JUNK_MEDIA"
             reason = str(parsed.get("reason") or "").strip()
             if not reason:
-                reason = (
-                    "The uploaded video contained inappropriate content."
-                    if cat == "INAPPROPRIATE_MEDIA"
-                    else "The uploaded video did not clearly show a valid physical landmark or storefront."
-                )
+                if cat == "INAPPROPRIATE_MEDIA":
+                    reason = "The uploaded video contained inappropriate content."
+                elif is_human:
+                    reason = "The uploaded video shows a person rather than a physical landmark or venue exhibit."
+                elif is_pet:
+                    reason = "Household pets cannot be registered as landmarks. Please upload a physical landmark or venue exhibit."
+                else:
+                    reason = "The uploaded video did not clearly show a valid physical landmark or venue exhibit."
             return False, cat, reason
     except Exception as exc:
         print(f"Vision junk check skipped (fail-open): {exc}")
     return True, "", ""
 
 
-def _find_nearby_landmarks(landmark_id, lat, lng, radius_meters):
+def _safe_float(val):
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else None
+    except Exception:
+        return None
+
+
+def _find_nearby_landmarks(landmark_id, lat, lng, radius_meters, alt=None, max_alt_diff_meters=10.0):
     if lat is None or lng is None:
         return []
+    alt_f = _safe_float(alt)
     candidates = []
     table = dynamodb.Table(LANDMARKS_TABLE)
     scan_kwargs = {
-        "ProjectionExpression": "landmarkId, ownerUserId, #l, displayName, #st, latitude, longitude, datasetClassName, deletionStatus",
+        "ProjectionExpression": "landmarkId, ownerUserId, userEmail, #l, displayName, #st, latitude, longitude, altitude, verticalAccuracy, datasetClassName, deletionStatus",
         "ExpressionAttributeNames": {"#l": "label", "#st": "status"},
     }
     last_key = None
@@ -545,14 +568,26 @@ def _find_nearby_landmarks(landmark_id, lat, lng, radius_meters):
                 dist = _haversine_meters(float(lat), float(lng), float(clat), float(clng))
             except Exception:
                 continue
-            if dist <= radius_meters:
-                item["_distanceMeters"] = round(dist, 1)
-                candidates.append(item)
+            if dist > radius_meters:
+                continue
+            c_vacc = _safe_float(item.get("verticalAccuracy"))
+            calt_f = None if (c_vacc is not None and c_vacc < 0) else _safe_float(item.get("altitude"))
+            if alt_f is not None and calt_f is not None:
+                alt_diff = abs(alt_f - calt_f)
+                if alt_diff > max_alt_diff_meters:
+                    print(
+                        f"Altitude floor separation: skipping {cid} "
+                        f"(2D={dist:.1f}m, alt_diff={alt_diff:.1f}m > {max_alt_diff_meters}m)"
+                    )
+                    continue
+                item["_altitudeDiffMeters"] = round(alt_diff, 1)
+            item["_distanceMeters"] = round(dist, 1)
+            candidates.append(item)
         last_key = res.get("LastEvaluatedKey")
         if not last_key:
             break
     candidates.sort(key=lambda x: x["_distanceMeters"])
-    return candidates[:6]
+    return candidates
 
 
 def _fetch_candidate_reference_jpeg(cand, output_bucket):
@@ -574,9 +609,57 @@ def _fetch_candidate_reference_jpeg(cand, output_bucket):
     return None
 
 
+def _compare_candidate_with_bedrock(sample_jpegs, new_label, cand, ref_jpeg, model_id):
+    cname = str(cand.get("displayName") or cand.get("label") or "an existing landmark")
+    cid = str(cand.get("landmarkId") or "")
+    alt_note = f", alt diff {cand['_altitudeDiffMeters']}m" if "_altitudeDiffMeters" in cand else ""
+    content = [{"text": f"NEW SUBMISSION FRAMES (claimed name: '{new_label}', 2 angles):"}]
+    for b in sample_jpegs[:2]:
+        content.append({"image": {"format": "jpeg", "source": {"bytes": b}}})
+    content.append({
+        "text": f"EXISTING NEARBY LANDMARK: '{cname}' ({cand['_distanceMeters']}m away{alt_note}):"
+    })
+    content.append({"image": {"format": "jpeg", "source": {"bytes": ref_jpeg}}})
+    content.append({
+        "text": (
+            "Compare the NEW SUBMISSION FRAMES against the EXISTING NEARBY LANDMARK above.\n"
+            "Decide if they show the EXACT SAME physical building, storefront, sign, object, or exhibit "
+            "(even from a different angle, distance, or lighting).\n"
+            "DO NOT flag neighboring businesses in a strip mall, adjacent buildings, separate exhibits/tanks/terrariums/displays "
+            "inside the same aquarium, museum, or venue, or different animal species/objects next door.\n"
+            "Only return is_duplicate=true if you are highly confident (confidence >= 0.85) it is the exact same subject.\n"
+            'Respond with ONLY raw JSON: {"is_duplicate": false} OR '
+            '{"is_duplicate": true, "confidence": <float 0.0-1.0>, "reason": "<short factual reason>"}'
+        )
+    })
+    try:
+        resp = moderation_bedrock_client.converse(
+            modelId=model_id,
+            messages=[{"role": "user", "content": content}],
+            inferenceConfig={"maxTokens": 120, "temperature": 0.0},
+        )
+        raw_reply = resp["output"]["message"]["content"][0]["text"].strip()
+        parsed = _parse_json_object(raw_reply)
+        is_dup = bool(parsed and parsed.get("is_duplicate") is True)
+        conf = float(parsed.get("confidence", 0) or 0) if parsed else 0.0
+        print(f"Duplicate check vs {cid} ('{cname}', {cand['_distanceMeters']}m{alt_note}): is_duplicate={is_dup}, confidence={conf}")
+        if is_dup and conf >= 0.85:
+            return {
+                "duplicateOfLandmarkId": cid,
+                "duplicateOfLabel": cname,
+                "duplicateOfOwnerUserId": str(cand.get("ownerUserId") or cand.get("userId") or ""),
+                "duplicateOfOwnerEmail": str(cand.get("userEmail") or ""),
+                "duplicateDistanceMeters": cand.get("_distanceMeters"),
+                "duplicateConfidence": round(conf, 3),
+            }
+    except Exception as exc:
+        print(f"GPS/Visual duplicate check skipped for {cid} (fail-open): {exc}")
+    return None
+
+
 def _run_gps_visual_duplicate_check(sample_jpegs, landmark_id, landmark_record, submission_item, output_bucket):
     if not _flag_enabled("ENABLE_DUPLICATE_CHECK", "true") or not sample_jpegs:
-        return False, "", "", None
+        return "NONE", "", "", None
 
     lat = landmark_record.get("latitude")
     lng = landmark_record.get("longitude")
@@ -584,72 +667,138 @@ def _run_gps_visual_duplicate_check(sample_jpegs, landmark_id, landmark_record, 
         lat = submission_item.get("latitude")
         lng = submission_item.get("longitude")
     if lat is None or lng is None:
-        return False, "", "", None
+        return "NONE", "", "", None
+
+    alt = landmark_record.get("altitude")
+    vacc = landmark_record.get("verticalAccuracy")
+    if alt is None:
+        alt = submission_item.get("altitude")
+        vacc = submission_item.get("verticalAccuracy")
+    vacc_f = _safe_float(vacc)
+    if vacc_f is not None and vacc_f < 0:
+        alt = None
 
     radius = float(os.environ.get("DUPLICATE_RADIUS_METERS", "50"))
-    nearby = _find_nearby_landmarks(landmark_id, lat, lng, radius)
+    max_alt_diff = float(os.environ.get("DUPLICATE_MAX_ALTITUDE_DIFF_METERS", "10"))
+    nearby = _find_nearby_landmarks(
+        landmark_id, lat, lng, radius, alt=alt, max_alt_diff_meters=max_alt_diff
+    )
     if not nearby:
-        return False, "", "", None
+        return "NONE", "", "", None
 
-    labeled_cands = []
-    for cand in nearby:
+    current_owner = str(landmark_record.get("ownerUserId") or submission_item.get("userId") or "").strip()
+    other_owner_cands = []
+    same_owner_cands = []
+    for c in nearby:
+        c_owner = str(c.get("ownerUserId") or c.get("userId") or "").strip()
+        if current_owner and c_owner == current_owner:
+            same_owner_cands.append(c)
+        else:
+            other_owner_cands.append(c)
+
+    new_label = str(
+        landmark_record.get("displayName")
+        or landmark_record.get("label")
+        or submission_item.get("label")
+        or "new submission"
+    )
+    model_id = os.environ.get("MODERATION_VISION_MODEL_ID", "amazon.nova-lite-v1:0")
+
+    # 1. Cross-account duplicates: keep normal blocking rejection flow
+    other_labeled = []
+    for cand in other_owner_cands[:6]:
         ref_jpeg = _fetch_candidate_reference_jpeg(cand, output_bucket)
         if ref_jpeg:
-            labeled_cands.append((cand, ref_jpeg))
-    if not labeled_cands:
-        return False, "", "", None
-
-    model_id = os.environ.get("MODERATION_VISION_MODEL_ID", "amazon.nova-lite-v1:0")
-    print(f"Duplicate check: comparing {landmark_id} against {len(labeled_cands)} nearby landmark(s) 1-on-1...")
-    for cand, ref_jpeg in labeled_cands:
-        cname = str(cand.get("displayName") or cand.get("label") or "an existing landmark")
-        cid = str(cand.get("landmarkId") or "")
-        content = [{"text": "NEW SUBMISSION FRAMES (2 angles of the newly submitted landmark):"}]
-        for b in sample_jpegs[:2]:
-            content.append({"image": {"format": "jpeg", "source": {"bytes": b}}})
-        content.append({
-            "text": f"EXISTING NEARBY LANDMARK: '{cname}' ({cand['_distanceMeters']}m away):"
-        })
-        content.append({"image": {"format": "jpeg", "source": {"bytes": ref_jpeg}}})
-        content.append({
-            "text": (
-                "Compare the NEW SUBMISSION FRAMES against the EXISTING NEARBY LANDMARK above.\n"
-                "Decide if they show the EXACT SAME physical building, storefront, sign, object, or landmark "
-                "(even from a different angle, distance, or lighting).\n"
-                "DO NOT flag neighboring businesses in a strip mall, adjacent buildings, or different objects next door.\n"
-                "Only return is_duplicate=true if you are highly confident (confidence >= 0.80) it is the exact same subject.\n"
-                'Respond with ONLY raw JSON: {"is_duplicate": false} OR '
-                '{"is_duplicate": true, "confidence": 0.92, "reason": "<short factual reason>"}'
-            )
-        })
-        try:
-            resp = moderation_bedrock_client.converse(
-                modelId=model_id,
-                messages=[{"role": "user", "content": content}],
-                inferenceConfig={"maxTokens": 120, "temperature": 0.0},
-            )
-            raw_reply = resp["output"]["message"]["content"][0]["text"].strip()
-            parsed = _parse_json_object(raw_reply)
-            is_dup = bool(parsed and parsed.get("is_duplicate") is True)
-            conf = float(parsed.get("confidence", 0) or 0) if parsed else 0.0
-            print(f"Duplicate check vs {cid} ('{cname}', {cand['_distanceMeters']}m): is_duplicate={is_dup}, confidence={conf}")
-            if is_dup and conf >= 0.80:
+            other_labeled.append((cand, ref_jpeg))
+    if other_labeled:
+        print(f"Duplicate check: comparing {landmark_id} ('{new_label}') against {len(other_labeled)} other-owner landmark(s)...")
+        for cand, ref_jpeg in other_labeled:
+            dup_info = _compare_candidate_with_bedrock(sample_jpegs, new_label, cand, ref_jpeg, model_id)
+            if dup_info:
+                cname = dup_info["duplicateOfLabel"]
                 reason = (
                     f"This landmark appears to duplicate '{cname}', which is already registered at this location. "
                     "If you are the rightful owner or this is a separate business, request a manual review."
                 )
-                dup_info = {
-                    "duplicateOfLandmarkId": cid,
-                    "duplicateOfLabel": cname,
-                    "duplicateOfOwnerUserId": str(cand.get("ownerUserId") or cand.get("userId") or ""),
-                    "duplicateOfOwnerEmail": str(cand.get("userEmail") or ""),
-                    "duplicateDistanceMeters": cand.get("_distanceMeters"),
-                    "duplicateConfidence": round(conf, 3),
-                }
-                return True, "DUPLICATE_LANDMARK", reason, dup_info
+                return "REJECT", "DUPLICATE_LANDMARK", reason, dup_info
+
+    # 2. Same-account duplicates: non-blocking warning + push notification only
+    same_labeled = []
+    for cand in same_owner_cands[:6]:
+        ref_jpeg = _fetch_candidate_reference_jpeg(cand, output_bucket)
+        if ref_jpeg:
+            same_labeled.append((cand, ref_jpeg))
+    if same_labeled:
+        print(f"Duplicate check: comparing {landmark_id} ('{new_label}') against {len(same_labeled)} same-owner landmark(s) (warn-only)...")
+        for cand, ref_jpeg in same_labeled:
+            dup_info = _compare_candidate_with_bedrock(sample_jpegs, new_label, cand, ref_jpeg, model_id)
+            if dup_info:
+                cname = dup_info["duplicateOfLabel"]
+                reason = f"You may have already uploaded this landmark under '{cname}'."
+                return "WARN_SAME_OWNER", "SAME_OWNER_DUPLICATE_WARNING", reason, dup_info
+
+    return "NONE", "", "", None
+
+
+def _record_same_owner_duplicate_warning(landmark_id, landmark_record, submission_item, dup_info):
+    if not landmark_id or not dup_info:
+        return
+    dup_id = str(dup_info.get("duplicateOfLandmarkId") or "").strip()
+    dup_label = str(dup_info.get("duplicateOfLabel") or "an existing landmark").strip()
+    if str(landmark_record.get("duplicateWarningLandmarkId") or "").strip() == dup_id:
+        print(f"Skipping same-owner duplicate warning for {landmark_id}: already recorded for {dup_id}")
+        return
+
+    now_ts = int(time.time())
+    try:
+        dynamodb.Table(LANDMARKS_TABLE).update_item(
+            Key={"landmarkId": landmark_id},
+            UpdateExpression=(
+                "SET duplicateWarningLandmarkId = :dwid, "
+                "duplicateWarningLabel = :dwlbl, "
+                "duplicateWarningDismissed = :no, "
+                "duplicateWarningAt = :at, "
+                "duplicateWarningDistanceMeters = :ddist, "
+                "duplicateWarningConfidence = :dconf"
+            ),
+            ExpressionAttributeValues={
+                ":dwid": dup_id,
+                ":dwlbl": dup_label,
+                ":no": False,
+                ":at": now_ts,
+                ":ddist": str(dup_info.get("duplicateDistanceMeters") or ""),
+                ":dconf": str(dup_info.get("duplicateConfidence") or ""),
+            },
+        )
+    except Exception as exc:
+        print(f"Failed saving same-owner duplicate warning on {landmark_id}: {exc}")
+
+    owner_id = str(landmark_record.get("ownerUserId") or submission_item.get("userId") or "").strip()
+    new_label = str(
+        landmark_record.get("displayName")
+        or landmark_record.get("label")
+        or submission_item.get("label")
+        or "Your landmark"
+    ).strip()
+    if owner_id:
+        try:
+            mod_fn = os.environ.get("MODERATION_LAMBDA_NAME", "LookSee-LandmarkModeration:prod")
+            res = lambda_client.invoke(
+                FunctionName=mod_fn,
+                InvocationType="RequestResponse",
+                Payload=json.dumps({
+                    "adminAction": "DUPLICATE_WARNING_PUSH",
+                    "userId": owner_id,
+                    "landmarkId": landmark_id,
+                    "landmarkLabel": new_label,
+                    "duplicateOfLandmarkId": dup_id,
+                    "duplicateOfLabel": dup_label,
+                }).encode("utf-8"),
+            )
+            out = json.loads(res["Payload"].read().decode("utf-8"))
+            print(f"Same-owner duplicate warning push for {landmark_id} -> {dup_id} ('{dup_label}'): {out}")
         except Exception as exc:
-            print(f"GPS/Visual duplicate check skipped for {cid} (fail-open): {exc}")
-    return False, "", "", None
+            print(f"Same-owner duplicate warning push failed (non-blocking) for {landmark_id}: {exc}")
 
 
 def _archive_and_reject_submission(
@@ -811,15 +960,17 @@ def process_object(input_bucket, video_key):
 
         already_trained_check = bool(landmark_record.get("isTrained")) or str(landmark_record.get("status", "")).strip().upper() == "ACTIVE"
         if not already_trained_check:
-            is_dup, dup_cat, dup_reason, dup_info = _run_gps_visual_duplicate_check(
+            dup_action, dup_cat, dup_reason, dup_info = _run_gps_visual_duplicate_check(
                 sample_jpegs[:2], landmark_id, landmark_record, item, output_bucket
             )
-            if is_dup:
+            if dup_action == "REJECT":
                 _archive_and_reject_submission(
                     output_bucket, saved_keys, landmark_id, submission_id, class_name, item, dup_cat, dup_reason,
                     duplicate_info=dup_info,
                 )
                 return {"statusCode": 200, "body": f"Processing stopped. Status: REJECTED ({dup_cat})"}
+            elif dup_action == "WARN_SAME_OWNER":
+                _record_same_owner_duplicate_warning(landmark_id, landmark_record, item, dup_info)
 
     # Preserve existing prompts stored on LookSeeLandmarks so retraining clips never overwrite prompts
     existing_prompts = landmark_record.get("prompts") or item.get("prompts")

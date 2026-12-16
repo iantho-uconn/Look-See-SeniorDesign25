@@ -27,6 +27,7 @@ struct BusinessLandmarksView: View {
     @State private var landmarkNeedingMedia: BusinessLandmark?
     @State private var landmarkToPreview: BusinessLandmark?
     @State private var landmarkToOpen: BusinessLandmark?
+    @State private var duplicateWarningLandmark: BusinessLandmark?
 
     @State private var hasLoadedOnce = false
     @State private var autoRefreshTask: Task<Void, Never>?
@@ -59,6 +60,27 @@ struct BusinessLandmarksView: View {
             }
             .sheet(item: $landmarkNeedingMedia) { landmark in
                 needsMoreMediaSheetView(for: landmark)
+            }
+            .alert(
+                "Possible Duplicate Landmark",
+                isPresented: Binding(
+                    get: { duplicateWarningLandmark != nil },
+                    set: { isPresented in
+                        if !isPresented { duplicateWarningLandmark = nil }
+                    }
+                ),
+                presenting: duplicateWarningLandmark
+            ) { landmark in
+                Button("Ignore", role: .destructive) {
+                    let target = landmark
+                    viewModel.dismissDuplicateWarningOptimistically(for: target)
+                    duplicateWarningLandmark = nil
+                }
+                Button("OK", role: .cancel) {
+                    duplicateWarningLandmark = nil
+                }
+            } message: { landmark in
+                Text("You may have already uploaded this landmark under \"\(landmark.duplicateWarningDisplayLabel)\". Your upload was still processed normally.\n\nTap Ignore to permanently hide this warning.")
             }
     }
 
@@ -99,6 +121,12 @@ struct BusinessLandmarksView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .lookSeeDuplicateWarningPushTapped)) { note in
+            let targetId = (note.userInfo?["landmarkId"] as? String) ?? AppDelegate.pendingDuplicateWarningLandmarkId
+            Task {
+                await openDuplicateWarningPopup(for: targetId)
+            }
+        }
     }
 
     private var navigationAndLifecycleContent: some View {
@@ -116,11 +144,19 @@ struct BusinessLandmarksView: View {
                     await viewModel.loadLandmarks()
                     NotificationCenter.default.post(name: Notification.Name("CheckGlobalNotifications"), object: nil)
                 }
+                if let pendingId = AppDelegate.pendingDuplicateWarningLandmarkId {
+                    await openDuplicateWarningPopup(for: pendingId)
+                }
             }
             .onAppear {
+                AppDelegate.isBusinessLandmarksVisible = true
                 startAutoRefresh()
+                if let pendingId = AppDelegate.pendingDuplicateWarningLandmarkId {
+                    Task { await openDuplicateWarningPopup(for: pendingId) }
+                }
             }
             .onDisappear {
+                AppDelegate.isBusinessLandmarksVisible = false
                 stopAutoRefresh()
             }
             .onReceive(NotificationCenter.default.publisher(for: Notification.Name("RefreshBusinessLandmarks"))) { _ in
@@ -492,8 +528,22 @@ struct BusinessLandmarksView: View {
                 onPreview: {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     landmarkToPreview = landmark
+                },
+                onDuplicateWarningTapped: {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    duplicateWarningLandmark = landmark
                 }
             )
+        }
+    }
+
+    @MainActor
+    private func openDuplicateWarningPopup(for landmarkId: String?) async {
+        AppDelegate.pendingDuplicateWarningLandmarkId = nil
+        guard let targetId = landmarkId, !targetId.isEmpty else { return }
+        await refreshLandmarksAndSearchIndex()
+        if let match = viewModel.landmarks.first(where: { $0.landmarkId == targetId }) {
+            duplicateWarningLandmark = match
         }
     }
 
@@ -960,7 +1010,9 @@ private struct BusinessLandmarkRow: View {
     let onNeedsMediaTapped: () -> Void
     var onOpen: (() -> Void)? = nil
     var onPreview: (() -> Void)? = nil
+    var onDuplicateWarningTapped: (() -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     private let selectionColor = Color(red: 0.22, green: 0.49, blue: 1.00)
 
     private var badgeColor: Color {
@@ -1069,6 +1121,58 @@ private struct BusinessLandmarkRow: View {
         }
     }
 
+    private var duplicateWarningPill: some View {
+        let isDark = colorScheme == .dark
+        let accentColor: Color = isDark
+            ? Color(red: 0.98, green: 0.78, blue: 0.24)
+            : Color(red: 0.64, green: 0.42, blue: 0.0)
+        let fillColor: Color = isDark
+            ? Color(red: 0.96, green: 0.72, blue: 0.16).opacity(0.14)
+            : Color(red: 0.96, green: 0.70, blue: 0.10).opacity(0.13)
+        let borderColor: Color = isDark
+            ? Color(red: 0.95, green: 0.74, blue: 0.24).opacity(0.75)
+            : Color(red: 0.78, green: 0.54, blue: 0.04).opacity(0.55)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+        return HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(accentColor)
+            Text("May already be uploaded")
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundStyle(accentColor)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Image(systemName: "info.circle")
+                .font(.system(size: 20, weight: .regular))
+                .foregroundStyle(Color.primary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(fillColor, in: shape)
+        .overlay {
+            shape.stroke(borderColor, lineWidth: 1)
+        }
+        .contentShape(shape)
+    }
+
+    @ViewBuilder
+    private var duplicateWarningBanner: some View {
+        Group {
+            if !isSelectionMode, let onDuplicateWarningTapped {
+                Button(action: onDuplicateWarningTapped) {
+                    duplicateWarningPill
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Possible duplicate details for \(landmark.effectiveDisplayName)")
+            } else {
+                duplicateWarningPill
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 14)
+    }
+
     var body: some View {
         let needsMoreMedia = (landmark.status == "NEEDS_MORE_MEDIA") && !isProcessingNewData
 
@@ -1122,6 +1226,10 @@ private struct BusinessLandmarkRow: View {
                 }
             }
             .padding(16)
+
+            if landmark.hasActiveDuplicateWarning && !landmark.isModerationLocked {
+                duplicateWarningBanner
+            }
 
             if needsMoreMedia {
                 Button {

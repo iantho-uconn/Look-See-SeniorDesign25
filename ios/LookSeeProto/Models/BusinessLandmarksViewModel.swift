@@ -16,6 +16,7 @@ final class BusinessLandmarksViewModel: ObservableObject {
 
     private let service: BusinessLandmarkService
     private let cacheKey = BusinessLandmarksViewModel.cacheKey
+    private var pendingDuplicateDismissalIds: Set<String> = []
     private var cancellables = Set<AnyCancellable>()
 
     static let cacheKey = "BusinessLandmarksCache"
@@ -71,8 +72,13 @@ final class BusinessLandmarksViewModel: ObservableObject {
 
         do {
             let response = try await service.fetchBusinessLandmarks()
-            let sorted = response.items.sorted {
+            var sorted = response.items.sorted {
                 $0.effectiveDisplayName.localizedCaseInsensitiveCompare($1.effectiveDisplayName) == .orderedAscending
+            }
+            if !pendingDuplicateDismissalIds.isEmpty {
+                for idx in sorted.indices where pendingDuplicateDismissalIds.contains(sorted[idx].landmarkId) {
+                    sorted[idx].duplicateWarningDismissed = true
+                }
             }
             landmarks = sorted
             saveToCache(sorted)
@@ -87,6 +93,28 @@ final class BusinessLandmarksViewModel: ObservableObject {
 
     func refresh() async {
         await loadLandmarks()
+    }
+
+    func dismissDuplicateWarningOptimistically(for landmark: BusinessLandmark) {
+        let landmarkId = landmark.landmarkId
+        pendingDuplicateDismissalIds.insert(landmarkId)
+
+        var optimistic = landmark
+        optimistic.duplicateWarningDismissed = true
+        replaceLandmark(optimistic)
+
+        Task {
+            do {
+                let updated = try await service.dismissDuplicateWarning(landmarkId: landmarkId)
+                pendingDuplicateDismissalIds.remove(landmarkId)
+                replaceLandmark(updated)
+            } catch {
+                pendingDuplicateDismissalIds.remove(landmarkId)
+                replaceLandmark(landmark)
+                errorMessage = error.localizedDescription
+                print("⚠️ Failed to dismiss duplicate warning for \(landmarkId): \(error.localizedDescription)")
+            }
+        }
     }
 
     func replaceLandmark(_ updatedLandmark: BusinessLandmark) {

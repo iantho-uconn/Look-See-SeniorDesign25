@@ -173,15 +173,19 @@ class AutoUploadManager: ObservableObject {
             print("[UploadQueue] Starting item=\(media.id) landmark=\(landmarkID)")
             do {
                 var finalLandmarkID = landmarkID
+                let freshToken = await authVM.fetchIdToken()
+                let activeToken = freshToken.isEmpty ? idToken : freshToken
                 if media.positiveUploadCompleted != true {
                     let fileURL = manager.getFileURL(for: media)
                     let result = try await uploadService.upload(
-                        idToken: idToken,
+                        idToken: activeToken,
                         label: label, landmarkId: landmarkID, landmarkLabel: label,
                         shortDescription: media.savedDescription,
                         userDescription: media.savedUserDescription,
                         latitude: media.latitude, longitude: media.longitude,
                         horizontalAccuracy: 10,
+                        altitude: media.altitude,
+                        verticalAccuracy: media.verticalAccuracy,
                         videoURLs: media.isVideo ? [fileURL] : [],
                         image: media.isVideo ? nil : UIImage(contentsOfFile: fileURL.path)
                     )
@@ -194,7 +198,7 @@ class AutoUploadManager: ObservableObject {
                     phase = "negative reference"
                     queueMessage = "Uploading negative reference…"
                     _ = try await hardNegativeUploadService.upload(
-                        landmarkId: finalLandmarkID, idToken: idToken,
+                        landmarkId: finalLandmarkID, idToken: activeToken,
                         video: CapturedNegativeVideo(fileURL: negativeURL)
                     )
                 }
@@ -263,17 +267,29 @@ class AutoUploadManager: ObservableObject {
         if let uploadError = error as? UploadService.UploadError,
            case let .badStatus(code, body) = uploadError {
             let json = body.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-            let serverMessage = json?["error"] as? String ?? ""
+            let serverMessage = ((json?["error"] as? String) ?? (json?["message"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             let blocked = code == 409 && serverMessage == "Landmark deletion has been requested. Uploads are blocked."
             if blocked {
                 return ("Upload blocked: deletion has been requested for this landmark. Remove this item from the queue.",
                         true, "HTTP 409: \(serverMessage)")
             }
             let message: String
-            if code == 409 { message = "Upload conflict. Try again; if it continues, remove and re-add the media. (409)" }
-            else if code == 400 || code == 409 { message = uploadError.localizedDescription }
-            else { message = uploadError.localizedDescription + " (HTTP \(code))" }
-            return (message, false, "HTTP \(code); \(message)")
+            if code == 401 {
+                message = "Your login session expired. Tap Retry uploads to reconnect."
+            } else if code == 409 {
+                if !serverMessage.isEmpty {
+                    message = "\(serverMessage) (409)"
+                } else {
+                    message = "Upload conflict. Your media is saved—tap Retry uploads, and contact support if it persists. (409)"
+                }
+            } else if code == 400 || code == 403 {
+                message = serverMessage.isEmpty ? uploadError.localizedDescription : serverMessage
+            } else {
+                let detail = serverMessage.isEmpty ? uploadError.localizedDescription : serverMessage
+                message = "\(detail) (HTTP \(code))"
+            }
+            return (message, false, "HTTP \(code); \(serverMessage.isEmpty ? message : serverMessage)")
         }
         return (error.localizedDescription, false, "\(type(of: error)): \(error.localizedDescription)")
     }

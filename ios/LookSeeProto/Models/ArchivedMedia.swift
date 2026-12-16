@@ -33,4 +33,6 @@ struct ArchivedMedia: Identifiable, Codable {
     var deletionBlocked: Bool? = nil
     var queueLandmarkId: String? = nil
     var positiveUploadCompleted: Bool? = nil
+    var altitude: Double? = nil
+    var verticalAccuracy: Double? = nil
 }

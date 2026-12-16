@@ -17,6 +17,8 @@ final class LocationManager: NSObject, ObservableObject {
     @Published var latitude: Double?
     @Published var longitude: Double?
     @Published var horizontalAccuracy: Double?
+    @Published var altitude: Double?
+    @Published var verticalAccuracy: Double?
     @Published var authorizationStatus: CLAuthorizationStatus = .notDetermined
 
     var isAuthorized: Bool {
@@ -82,6 +84,10 @@ extension LocationManager: CLLocationManagerDelegate {
         latitude = last.coordinate.latitude
         longitude = last.coordinate.longitude
         horizontalAccuracy = last.horizontalAccuracy
+        if last.verticalAccuracy >= 0 {
+            altitude = last.altitude
+            verticalAccuracy = last.verticalAccuracy
+        }
 
         guard last.horizontalAccuracy > 0 else {
             return

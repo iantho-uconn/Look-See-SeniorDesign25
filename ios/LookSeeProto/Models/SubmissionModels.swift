@@ -53,6 +53,8 @@ struct CompleteSubmissionRequest: Codable {
     let latitude: Double?
     let longitude: Double?
     let horizontalAccuracy: Double?
+    let altitude: Double?
+    let verticalAccuracy: Double?
     let thumbnailS3Key: String?
     let nonce: String // 🚀 FIX: Injects a unique ID so retries never trigger a 403 Replay Attack
 }
