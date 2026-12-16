@@ -1,0 +1,1497 @@
+diff --git a/ios/LookSeeProto/Detection/AutoUploadManager.swift b/ios/LookSeeProto/Detection/AutoUploadManager.swift
+index 0f0be8f..95843d6 100644
+--- a/ios/LookSeeProto/Detection/AutoUploadManager.swift
++++ b/ios/LookSeeProto/Detection/AutoUploadManager.swift
+@@ -218,10 +218,11 @@ class AutoUploadManager: ObservableObject {
+                 )
+                 await authVM.fetchUserUsageStats()
+             } catch {
+-                let failure = describeFailure(error)
+-                manager.recordUploadFailure(id: media.id, message: failure.message,
+-                                            deletionBlocked: failure.blocked)
+-                print("[UploadQueue] Failed item=\(media.id) phase=\(phase): \(failure.diagnostic)")
++                let failure = LookSeeFailure.local(error, phase, "QUEUE")
++                let context = phase == "negative reference" ? "Main upload succeeded. " : ""
++                manager.recordUploadFailure(id: media.id, message: context + failure.summary,
++                                            deletionBlocked: failure.blocked, report: context + failure.report)
++                print("[UploadQueue] Failed item=\(media.id) phase=\(phase): \(failure.code)")
+             }
+             currentlyUploadingId = nil
+         }
+@@ -259,22 +260,4 @@ class AutoUploadManager: ObservableObject {
+             : "Some uploads need attention. See the messages below."
+     }
+ 
+-    private func describeFailure(_ error: Error) -> (message: String, blocked: Bool, diagnostic: String) {
+-        if let uploadError = error as? UploadService.UploadError,
+-           case let .badStatus(code, body) = uploadError {
+-            let json = body.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+-            let serverMessage = json?["error"] as? String ?? ""
+-            let blocked = code == 409 && serverMessage == "Landmark deletion has been requested. Uploads are blocked."
+-            if blocked {
+-                return ("Upload blocked: deletion has been requested for this landmark. Remove this item from the queue.",
+-                        true, "HTTP 409: \(serverMessage)")
+-            }
+-            let message: String
+-            if code == 409 { message = "Upload conflict. Try again; if it continues, remove and re-add the media. (409)" }
+-            else if code == 400 || code == 409 { message = uploadError.localizedDescription }
+-            else { message = uploadError.localizedDescription + " (HTTP \(code))" }
+-            return (message, false, "HTTP \(code); \(message)")
+-        }
+-        return (error.localizedDescription, false, "\(type(of: error)): \(error.localizedDescription)")
+-    }
+ }
+diff --git a/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift b/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift
+new file mode 100644
+index 0000000..69cfd5d
+--- /dev/null
++++ b/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift
+@@ -0,0 +1,51 @@
++import Foundation
++import Testing
++@testable import LookSeeProto
++
++struct UploadFailureTests {
++    @Test func unknownConflictDoesNotInventACause() {
++        let error = LookSeeFailure.http(409, #"{"error":"https://example.org/a?token=SECRET"}"#, "Start upload", "UPL-INIT")
++        #expect(error.code == "UPL-INIT-409-HTTP")
++        #expect(!error.blocked)
++        #expect(!error.report.contains("SECRET"))
++        #expect(!error.report.contains("already exists"))
++        #expect(!error.report.contains("remove"))
++    }
++
++    @Test func preserveQueueDeletionPolicy() {
++        let body = #"{"error":"Landmark deletion has been requested. Uploads are blocked."}"#
++        #expect(LookSeeFailure.http(409, body, "Confirm upload", "UPL-SAVE").blocked)
++        #expect(!LookSeeFailure.http(409, body, "Confirm reference", "NEG-SAVE").blocked)
++        #expect(!LookSeeFailure.http(403, body, "Confirm upload", "UPL-SAVE").blocked)
++    }
++
++    @Test func duplicateHasDistinctReason() {
++        let error = LookSeeFailure.http(409, #"{"code":"DUPLICATE_SUBMISSION"}"#, "Start upload", "UPL-INIT")
++        #expect(error.code == "UPL-INIT-409-DUPLICATE")
++        #expect(!error.blocked)
++    }
++
++    @Test func distinguishPermissionAndSession() {
++        let auth = LookSeeFailure.http(401, "secret", "Start", "UPL-INIT")
++        let storage = LookSeeFailure.http(403, "<html>secret</html>", "Send", "UPL-SEND")
++        #expect(auth.code.contains("401"))
++        #expect(storage.reason.contains("Storage"))
++        #expect(!storage.report.contains("secret"))
++    }
++
++    @Test func preserveRequestID() throws {
++        let id = UUID().uuidString
++        let url = try #require(URL(string: "https://example.org"))
++        let response = HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: ["x-amzn-requestid": id])
++        let error = LookSeeFailure.http(500, "", "Confirm upload", "UPL-SAVE", response: response)
++        #expect(error.report.contains(id))
++        #expect(error.reason.contains("history"))
++    }
++
++    @Test func offlineAndTimeoutDiffer() {
++        let a = LookSeeFailure.local(URLError(.notConnectedToInternet), "Send", "UPL-SEND")
++        let b = LookSeeFailure.local(URLError(.timedOut), "Send", "UPL-SEND")
++        #expect(a.code != b.code)
++        #expect(a.reason != b.reason)
++    }
++}
+diff --git a/ios/LookSeeProto/Models/ActivePromotionService.swift b/ios/LookSeeProto/Models/ActivePromotionService.swift
+index 333e5d1..103088a 100644
+--- a/ios/LookSeeProto/Models/ActivePromotionService.swift
++++ b/ios/LookSeeProto/Models/ActivePromotionService.swift
+@@ -39,7 +39,7 @@ enum ActivePromotionServiceError: LocalizedError {
+     var errorDescription: String? {
+         switch self {
+         case .badStatus(let code, let body):
+-            return "Active promotion API error \(code): \(body)"
++            return LookSeeFailure.http(code, body, "Load promotion", "OFFER").localizedDescription
+         }
+     }
+ }
+diff --git a/ios/LookSeeProto/Models/ArchivedMedia.swift b/ios/LookSeeProto/Models/ArchivedMedia.swift
+index af15fed..0be2e60 100644
+--- a/ios/LookSeeProto/Models/ArchivedMedia.swift
++++ b/ios/LookSeeProto/Models/ArchivedMedia.swift
+@@ -29,6 +29,7 @@ struct ArchivedMedia: Identifiable, Codable {
+     var isTier2: Bool?
+ 
+     // Optional fields preserve decoding of existing saved queue entries.
++    var uploadReport: String? = nil
+     var lastUploadError: String? = nil
+     var deletionBlocked: Bool? = nil
+     var queueLandmarkId: String? = nil
+diff --git a/ios/LookSeeProto/Models/BusinessLandmarkService.swift b/ios/LookSeeProto/Models/BusinessLandmarkService.swift
+index ee14ae2..90dfc9d 100644
+--- a/ios/LookSeeProto/Models/BusinessLandmarkService.swift
++++ b/ios/LookSeeProto/Models/BusinessLandmarkService.swift
+@@ -383,17 +383,10 @@ enum BusinessLandmarkServiceError: LocalizedError {
+     var errorDescription: String? {
+         switch self {
+         case .notSignedIn: return "You must be signed in before managing landmarks."
+-        case .tokensUnavailable: return "Cognito tokens were unavailable."
++        case .tokensUnavailable: return "LookSee couldn’t verify your account. Sign in again."
+         case .badStatus(let code, let body):
+-            if let data = body.data(using: .utf8),
+-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+-                if let msg = (json["error"] as? String ?? json["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+-                   !msg.isEmpty {
+-                    return msg
+-                }
+-            }
+-            return "API error \(code): \(body)"
+-        case .backendRejected(let message): return message
++            return LookSeeFailure.http(code, body, "Manage landmark", "LANDMARK").localizedDescription
++        case .backendRejected: return "The server declined the deletion. Refresh the landmark and check its status. [LANDMARK-DELETE]"
+         case .invalidUploadURL: return "The upload URL returned by the server was invalid."
+         case .noHardNegativeUploadTarget: return "The hard-negative upload request did not return an upload target."
+         case .hardNegativeRetryFailed: return "The negative media could not be queued for processing again."
+@@ -718,6 +711,12 @@ final class BusinessLandmarkService {
+ 
+     // MARK: - Unified Media Upload Entry Point
+ 
++    private static func isDeletionConflict(_ status: Int, _ body: String) -> Bool {
++        guard status == 409,
++              let fields = try? JSONDecoder().decode([String: String].self, from: Data(body.utf8)) else { return false }
++        return (fields["error"] ?? fields["message"]) == "Landmark deletion has been requested. Uploads are blocked."
++    }
++
+     func uploadBusinessMedia(
+         landmarkId: String,
+         datasetRole: BusinessDatasetRole,
+@@ -726,9 +725,10 @@ final class BusinessLandmarkService {
+         contentType: String,
+         data: Data
+     ) async throws -> BusinessMediaUploadCompleteResponse {
++        let result: BusinessMediaUploadCompleteResponse
+         switch datasetRole {
+         case .positive:
+-            return try await uploadPositiveBusinessMedia(
++            result = try await uploadPositiveBusinessMedia(
+                 landmarkId: landmarkId,
+                 datasetRole: datasetRole,
+                 mediaKind: mediaKind,
+@@ -738,13 +738,17 @@ final class BusinessLandmarkService {
+             )
+ 
+         case .hardNegative:
+-            return try await uploadHardNegativeMedia(
++            result = try await uploadHardNegativeMedia(
+                 landmarkId: landmarkId,
+                 filename: filename,
+                 contentType: contentType,
+                 data: data
+             )
+         }
++        guard result.ok, result.status?.uppercased() != "FAILED" else {
++            throw LookSeeFailure(step: "Confirm upload", reason: "The service reported a failure. Check upload history before sending this item again.", code: datasetRole == .positive ? "UPL-SAVE-REJECTED" : "NEG-SAVE-REJECTED")
++        }
++        return result
+     }
+ 
+     // MARK: - Positive Business Uploads
+@@ -810,7 +814,9 @@ final class BusinessLandmarkService {
+         let responseBody = String(data: data, encoding: .utf8) ?? ""
+ 
+         guard (200...299).contains(statusCode) else {
+-            throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
++            var failure = LookSeeFailure.http(statusCode, responseBody, "Start upload", "UPL-INIT", response: response as? HTTPURLResponse)
++            failure.blocked = Self.isDeletionConflict(statusCode, responseBody)
++            throw failure
+         }
+ 
+         return try JSONDecoder().decode(BusinessMediaUploadInitResponse.self, from: data)
+@@ -843,7 +849,9 @@ final class BusinessLandmarkService {
+         let responseBody = String(data: data, encoding: .utf8) ?? ""
+ 
+         guard (200...299).contains(statusCode) else {
+-            throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
++            var failure = LookSeeFailure.http(statusCode, responseBody, "Confirm upload", "UPL-SAVE", response: response as? HTTPURLResponse)
++            failure.blocked = Self.isDeletionConflict(statusCode, responseBody)
++            throw failure
+         }
+ 
+         return try JSONDecoder().decode(BusinessMediaUploadCompleteResponse.self, from: data)
+@@ -1079,7 +1087,9 @@ final class BusinessLandmarkService {
+         let responseBody = String(data: data, encoding: .utf8) ?? ""
+ 
+         guard (200...299).contains(statusCode) else {
+-            throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
++            var failure = LookSeeFailure.http(statusCode, responseBody, "Start reference upload", "NEG-INIT", response: response as? HTTPURLResponse)
++            failure.blocked = Self.isDeletionConflict(statusCode, responseBody)
++            throw failure
+         }
+ 
+         return try JSONDecoder().decode(BusinessHardNegativeInitResponse.self, from: data)
+@@ -1133,7 +1143,9 @@ final class BusinessLandmarkService {
+         let responseBody = String(data: data, encoding: .utf8) ?? ""
+ 
+         guard (200...299).contains(statusCode) else {
+-            throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
++            var failure = LookSeeFailure.http(statusCode, responseBody, "Confirm reference upload", "NEG-SAVE", response: response as? HTTPURLResponse)
++            failure.blocked = Self.isDeletionConflict(statusCode, responseBody)
++            throw failure
+         }
+ 
+         return try JSONDecoder().decode(BusinessHardNegativeCompleteResponse.self, from: data)
+@@ -1173,7 +1185,9 @@ final class BusinessLandmarkService {
+             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
+             guard (200...299).contains(statusCode) else {
+                 let responseBody = String(data: responseData, encoding: .utf8) ?? ""
+-                throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
++                var failure = LookSeeFailure.http(statusCode, responseBody, "Send media", "UPL-SEND", response: response as? HTTPURLResponse)
++                failure.blocked = Self.isDeletionConflict(statusCode, responseBody)
++                throw failure
+             }
+         }
+     }
+@@ -1218,7 +1232,9 @@ final class BusinessLandmarkService {
+         let responseBody = String(data: responseData, encoding: .utf8) ?? ""
+ 
+         guard (200...299).contains(statusCode) else {
+-            throw BusinessLandmarkServiceError.badStatus(statusCode, responseBody)
++            var failure = LookSeeFailure.http(statusCode, responseBody, "Send media", "UPL-SEND", response: response as? HTTPURLResponse)
++            failure.blocked = Self.isDeletionConflict(statusCode, responseBody)
++            throw failure
+         }
+     }
+ }
+diff --git a/ios/LookSeeProto/Models/BusinessLandmarksViewModel.swift b/ios/LookSeeProto/Models/BusinessLandmarksViewModel.swift
+index 50a0da7..cd06c17 100644
+--- a/ios/LookSeeProto/Models/BusinessLandmarksViewModel.swift
++++ b/ios/LookSeeProto/Models/BusinessLandmarksViewModel.swift
+@@ -78,7 +78,8 @@ final class BusinessLandmarksViewModel: ObservableObject {
+             saveToCache(sorted)
+             VariableContainer.shared.reconcileProcessingNewData(with: sorted)
+         } catch {
+-            errorMessage = error.localizedDescription
++            errorMessage = (error as? BusinessLandmarkServiceError)?.localizedDescription
++                ?? LookSeeFailure.local(error, "Load landmarks", "LIST").localizedDescription
+             print("⚠️ API fetch failed: \(error.localizedDescription)")
+         }
+ 
+diff --git a/ios/LookSeeProto/Models/BusinessMediaHistoryService.swift b/ios/LookSeeProto/Models/BusinessMediaHistoryService.swift
+index 4fc9586..ef6a965 100644
+--- a/ios/LookSeeProto/Models/BusinessMediaHistoryService.swift
++++ b/ios/LookSeeProto/Models/BusinessMediaHistoryService.swift
+@@ -20,11 +20,11 @@ enum BusinessMediaHistoryServiceError: LocalizedError {
+         case .notSignedIn:
+             return "You must be signed in before viewing media history."
+         case .tokensUnavailable:
+-            return "Cognito tokens were unavailable."
++            return "LookSee couldn’t verify your account. Sign in again."
+         case .invalidURL:
+             return "The media-history URL could not be created."
+         case .badStatus(let code, let body):
+-            return "Media history API error \(code): \(body)"
++            return LookSeeFailure.http(code, body, "Load upload history", "HISTORY").localizedDescription
+         }
+     }
+ }
+diff --git a/ios/LookSeeProto/Models/BusinessPromotionService.swift b/ios/LookSeeProto/Models/BusinessPromotionService.swift
+index be16bdf..7b29c6f 100644
+--- a/ios/LookSeeProto/Models/BusinessPromotionService.swift
++++ b/ios/LookSeeProto/Models/BusinessPromotionService.swift
+@@ -162,9 +162,9 @@ enum BusinessPromotionServiceError: LocalizedError {
+         case .notSignedIn:
+             return "You must be signed in before managing promotions."
+         case .tokensUnavailable:
+-            return "Cognito tokens were unavailable."
++            return "LookSee couldn’t verify your account. Sign in again."
+         case .badStatus(let statusCode, let body):
+-            return "API error \(statusCode): \(body)"
++            return LookSeeFailure.http(statusCode, body, "Manage promotions", "PROMO").localizedDescription
+         case .invalidRequestBody:
+             return "Could not build the promotion request."
+         }
+diff --git a/ios/LookSeeProto/Models/BusinessSetup.swift b/ios/LookSeeProto/Models/BusinessSetup.swift
+index 3fa62b3..58f11f8 100644
+--- a/ios/LookSeeProto/Models/BusinessSetup.swift
++++ b/ios/LookSeeProto/Models/BusinessSetup.swift
+@@ -175,14 +175,14 @@ struct BusinessSetup: View {
+             if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode != 200 {
+                 DispatchQueue.main.async {
+                     self.isProcessing = false
+-                    self.paymentStatusMessage = "Backend Error (\(httpResponse.statusCode)): \(rawString)"
++                    self.paymentStatusMessage = LookSeeFailure.http(httpResponse.statusCode, rawString, "Set up subscription", "BILL-PLAN", response: httpResponse).localizedDescription
+                 }
+                 return
+             }
+             
+             if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+-                if let errorMsg = json["error"] as? String {
+-                    DispatchQueue.main.async { self.isProcessing = false; self.paymentStatusMessage = "Stripe Error: \(errorMsg)" }
++                if json["error"] is String {
++                    DispatchQueue.main.async { self.isProcessing = false; self.paymentStatusMessage = "Checkout setup was declined. Check your subscription status before retrying. [BILL-PLAN-DECLINED]" }
+                     return
+                 }
+                 
+@@ -194,7 +194,7 @@ struct BusinessSetup: View {
+                     guard let customerId = json["customer"] as? String,
+                           let ephemeralKeySecret = json["ephemeralKey"] as? String,
+                           let publishableKey = json["publishableKey"] as? String else {
+-                        isProcessing = false; paymentStatusMessage = "Missing API keys from server."; return
++                        isProcessing = false; paymentStatusMessage = "Checkout setup was incomplete. Reopen checkout. [BILL-PLAN-DATA]"; return
+                     }
+                     
+                     STPAPIClient.shared.publishableKey = publishableKey
+@@ -210,20 +210,13 @@ struct BusinessSetup: View {
+                     }
+                 } else {
+                     isProcessing = false
+-                    if let data = rawString.data(using: .utf8),
+-                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+-                       let cleanMsg = (json["error"] as? String ?? json["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+-                       !cleanMsg.isEmpty {
+-                        paymentStatusMessage = cleanMsg
+-                    } else {
+-                        paymentStatusMessage = "Server error: \(rawString)"
+-                    }
++                    paymentStatusMessage = "Checkout couldn’t start. Refresh your subscription status. [BILL-PLAN-SETUP]"
+                 }
+             } else {
+                 isProcessing = false
+-                paymentStatusMessage = "Could not parse server response."
++                paymentStatusMessage = "LookSee couldn’t read the checkout response. [BILL-PLAN-RESPONSE]"
+             }
+-        } catch { isProcessing = false; paymentStatusMessage = "Network error: \(error.localizedDescription)" }
++        } catch { isProcessing = false; paymentStatusMessage = LookSeeFailure.local(error, "Set up subscription", "BILL-PLAN").localizedDescription }
+     }
+     
+     private func onPaymentCompletion(result: PaymentSheetResult) {
+diff --git a/ios/LookSeeProto/Models/HardNegativeUploadService.swift b/ios/LookSeeProto/Models/HardNegativeUploadService.swift
+index 7a62f4d..0028c3b 100644
+--- a/ios/LookSeeProto/Models/HardNegativeUploadService.swift
++++ b/ios/LookSeeProto/Models/HardNegativeUploadService.swift
+@@ -24,7 +24,6 @@ final class HardNegativeUploadService: ObservableObject {
+         case noVideo
+         case invalidURL
+         case invalidResponse
+-        case badStatus(Int, String)
+         case responseCountMismatch
+         case missingLocalFile(String)
+         case incompleteUpload
+@@ -34,9 +33,8 @@ final class HardNegativeUploadService: ObservableObject {
+             case .noVideo: return String(localized: "No negative video was provided.")
+             case .invalidURL: return String(localized: "The upload service returned an invalid URL.")
+             case .invalidResponse: return String(localized: "The server returned an invalid response.")
+-            case .badStatus(let code, let body): return String(localized: "HTTP \(code): \(body)")
+             case .responseCountMismatch: return String(localized: "Expected 1 upload URL, but received a different amount.")
+-            case .missingLocalFile(let filename): return String(localized: "The local video could not be found: \(filename)")
++            case .missingLocalFile: return "The saved reference video is missing. Check the original recording."
+             case .incompleteUpload: return String(localized: "The upload failed to complete successfully.")
+             }
+         }
+@@ -51,6 +49,8 @@ final class HardNegativeUploadService: ObservableObject {
+ 
+         defer { isUploading = false }
+ 
++        var step = "Start reference video"
++        var code = "NEG-INIT"
+         do {
+             let initResponse = try await initializeUpload(landmarkId: landmarkId, token: idToken, video: video)
+             guard let uploadTarget = initResponse.uploads.first, initResponse.uploads.count == 1 else {
+@@ -60,11 +60,15 @@ final class HardNegativeUploadService: ObservableObject {
+             progress = 0.1
+             status = String(localized: "Uploading negative video to S3…")
+ 
++            step = "Send reference video"
++            code = "NEG-SEND"
+             try await uploadVideo(video, to: uploadTarget)
+ 
+             progress = 0.85
+             status = String(localized: "Finalizing negative video…")
+ 
++            step = "Confirm reference video"
++            code = "NEG-SAVE"
+             let completeResponse = try await completeUpload(landmarkId: landmarkId, batchId: initResponse.batchId, negativeIds: [uploadTarget.negativeId], token: idToken)
+ 
+             guard completeResponse.failedCount == 0, completeResponse.processedCount == 1 else {
+@@ -85,9 +89,14 @@ final class HardNegativeUploadService: ObservableObject {
+             return completeResponse
+ 
+         } catch {
+-            status = String(localized: "Negative upload failed: \(error.localizedDescription)")
+-            print("❌ Hard-negative upload failed:", error)
+-            throw error
++            let failure: LookSeeFailure
++            if let validation = error as? UploadError {
++                failure = LookSeeFailure(step: step, reason: validation.localizedDescription, code: code + "-VALIDATION")
++            } else {
++                failure = LookSeeFailure.local(error, step, code)
++            }
++            status = failure.localizedDescription
++            throw failure
+         }
+     }
+ 
+@@ -191,7 +200,7 @@ final class HardNegativeUploadService: ObservableObject {
+         }
+         
+         await AppAttestGlobalLock.shared.release()
+-        try validateAPIResponse(response, data: data)
++        try validateAPIResponse(response, data: data, step: "Start reference video", code: "NEG-INIT")
+ 
+         return try JSONDecoder().decode(HardNegativeInitResponse.self, from: data)
+     }
+@@ -237,7 +246,7 @@ final class HardNegativeUploadService: ObservableObject {
+         guard (200...299).contains(httpResponse.statusCode) else {
+             let errorString = String(data: responseData, encoding: .utf8) ?? ""
+             print("❌ S3 POST failed for \(video.filename). Msg: \(errorString)")
+-            throw UploadError.badStatus(httpResponse.statusCode, "S3 Upload failed")
++            throw LookSeeFailure.http(httpResponse.statusCode, "", "Send reference video", "NEG-SEND", response: httpResponse)
+         }
+     }
+ 
+@@ -328,16 +337,16 @@ final class HardNegativeUploadService: ObservableObject {
+         }
+         
+         await AppAttestGlobalLock.shared.release()
+-        try validateAPIResponse(response, data: data)
++        try validateAPIResponse(response, data: data, step: "Confirm reference video", code: "NEG-SAVE")
+ 
+         return try JSONDecoder().decode(HardNegativeCompleteResponse.self, from: data)
+     }
+ 
+-    private func validateAPIResponse(_ response: URLResponse, data: Data) throws {
++    private func validateAPIResponse(_ response: URLResponse, data: Data, step: String, code: String) throws {
+         guard let httpResponse = response as? HTTPURLResponse else { throw UploadError.invalidResponse }
+         guard (200...299).contains(httpResponse.statusCode) else {
+             let body = String(data: data, encoding: .utf8) ?? ""
+-            throw UploadError.badStatus(httpResponse.statusCode, body)
++            throw LookSeeFailure.http(httpResponse.statusCode, body, step, code, response: httpResponse)
+         }
+     }
+ }
+diff --git a/ios/LookSeeProto/Models/LandmarkService.swift b/ios/LookSeeProto/Models/LandmarkService.swift
+index 9110a7c..6f1a453 100644
+--- a/ios/LookSeeProto/Models/LandmarkService.swift
++++ b/ios/LookSeeProto/Models/LandmarkService.swift
+@@ -47,7 +47,7 @@ final class LandmarkService: ObservableObject {
+         components.queryItems = [URLQueryItem(name: "userEmail", value: userEmail)]
+ 
+         guard let url = components.url else {
+-            errorMessage = "Invalid URL."
++            errorMessage = "The map service address is invalid. Report this build. [MAP-URL]"
+             return
+         }
+ 
+@@ -60,12 +60,12 @@ final class LandmarkService: ObservableObject {
+ 
+             let (data, response) = try await URLSession.shared.data(for: request)
+             guard let http = response as? HTTPURLResponse else {
+-                errorMessage = "No response from server."
++                errorMessage = "The map service returned an unreadable response. Refresh the map. [MAP-RESPONSE]"
+                 return
+             }
+             guard (200...299).contains(http.statusCode) else {
+                 let body = String(data: data, encoding: .utf8) ?? ""
+-                errorMessage = "Server error \(http.statusCode): \(body)"
++                errorMessage = LookSeeFailure.http(http.statusCode, body, "Load locations", "MAP", response: http).localizedDescription
+                 return
+             }
+ 
+@@ -73,7 +73,7 @@ final class LandmarkService: ObservableObject {
+             let decoded = try JSONDecoder().decode(BusinessLocationListResponse.self, from: data)
+             landmarks = decoded.items
+         } catch {
+-            errorMessage = "Failed to load locations: \(error.localizedDescription)"
++            errorMessage = LookSeeFailure.local(error, "Load locations", "MAP").localizedDescription
+         }
+     }
+     func fetchLandmarkById(landmarkId: String) async -> BusinessLocation? {
+diff --git a/ios/LookSeeProto/Models/LibraryService.swift b/ios/LookSeeProto/Models/LibraryService.swift
+index 948237a..ed3152d 100644
+--- a/ios/LookSeeProto/Models/LibraryService.swift
++++ b/ios/LookSeeProto/Models/LibraryService.swift
+@@ -98,18 +98,14 @@ final class LibraryService: ObservableObject {
+             }
+             guard (200...299).contains(http.statusCode) else {
+                 let bodyStr = String(data: data, encoding: .utf8) ?? ""
+-                throw NSError(
+-                    domain: "LibraryService",
+-                    code: http.statusCode,
+-                    userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode): \(bodyStr)"]
+-                )
++                throw LookSeeFailure.http(http.statusCode, bodyStr, "Load landmarks", "LIBRARY", response: http)
+             }
+ 
+             let decoded = try JSONDecoder().decode(LibraryLandmarksResponse.self, from: data)
+             items = decoded.items
+             print("✅ LibraryService: loaded \(items.count) landmarks for cluster \(clusterId)")
+         } catch {
+-            errorMessage = error.localizedDescription
++            errorMessage = LookSeeFailure.local(error, "Load landmarks", "LIBRARY").localizedDescription
+             print("❌ LibraryService: \(error.localizedDescription)")
+         }
+ 
+diff --git a/ios/LookSeeProto/Models/LiveLandmarkInfoService.swift b/ios/LookSeeProto/Models/LiveLandmarkInfoService.swift
+index 4087b21..3291d05 100644
+--- a/ios/LookSeeProto/Models/LiveLandmarkInfoService.swift
++++ b/ios/LookSeeProto/Models/LiveLandmarkInfoService.swift
+@@ -63,7 +63,7 @@ enum LiveLandmarkInfoServiceError: LocalizedError {
+     var errorDescription: String? {
+         switch self {
+         case .badStatus(let statusCode, let body):
+-            return "Live landmark info API error \(statusCode): \(body)"
++            return LookSeeFailure.http(statusCode, body, "Load landmark details", "INFO").localizedDescription
+         }
+     }
+ }
+diff --git a/ios/LookSeeProto/Models/LookSeeFailure.swift b/ios/LookSeeProto/Models/LookSeeFailure.swift
+new file mode 100644
+index 0000000..161f539
+--- /dev/null
++++ b/ios/LookSeeProto/Models/LookSeeFailure.swift
+@@ -0,0 +1,132 @@
++import Foundation
++import SwiftUI
++import UIKit
++
++// Store only display-safe fields. Never serialize response text or NSError.userInfo.
++nonisolated struct LookSeeFailure: LocalizedError, Sendable {
++    let step: String
++    let reason: String
++    let code: String
++    var requestID: String? = nil
++    var blocked = false
++    var summary: String { "\(step) — \(reason)" }
++    var errorDescription: String? { "\(summary) [\(code)]" }
++
++    var report: String {
++        let app = Bundle.main
++        let version = app.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
++        let build = app.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
++        var lines = [summary, code, Date().ISO8601Format(), "LookSee \(version) (\(build))"]
++        if let requestID { lines.append("Request ID \(requestID)") }
++        return lines.joined(separator: "\n")
++    }
++
++    static func http(_ status: Int, _ body: String, _ step: String, _ prefix: String,
++                     response: HTTPURLResponse? = nil) -> Self {
++        let json = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any]
++        let deletion = "Landmark deletion has been requested. Uploads are blocked."
++        let fields = ["code", "errorCode", "error", "message"].compactMap { json?[$0] as? String }
++        let values = fields + [body]
++        let transfer = prefix.hasSuffix("-SEND")
++        let finish = prefix.hasSuffix("-SAVE")
++        let upload = prefix.hasPrefix("UPL-") || prefix.hasPrefix("NEG-")
++        let reason: String
++        let tag: String
++        if status == 409 && values.contains(deletion) {
++            reason = "Deletion was requested for this landmark. New uploads are blocked."
++            tag = "DELETION"
++        } else if status == 409 && values.contains(where: { ["DUPLICATE_SUBMISSION", "Submission already exists", "Submission already exists."].contains($0) }) {
++            reason = "This submission already exists. Check upload history before sending it again."
++            tag = "DUPLICATE"
++        } else if status == 403 && ["Key ID mismatch", "Device not registered", "signature missing", "Unrecognized device", "Invalid hardware counter", "Replay attack detected"].contains(where: { body.contains($0) }) {
++            reason = "Device verification failed. Reopen LookSee and try again."
++            tag = "DEVICE"
++        } else {
++            tag = "HTTP"
++            switch status {
++            case 400, 422:
++                reason = transfer ? "Storage rejected the transfer. Check the file and request a new upload link."
++                    : "The service rejected the submitted information. Check the required fields."
++            case 401 where transfer: reason = "Storage couldn’t authorize this transfer. Retry to request a new link."
++            case 401: reason = "The service couldn’t verify your sign-in. Sign in again."
++            case 403 where transfer: reason = "Storage rejected the upload link. Retry to request a new link."
++            case 403 where prefix.hasPrefix("MODEL-"): reason = "The download was refused. Refresh nearby models to request a new link."
++            case 403: reason = "Access was denied. Check your account permissions."
++            case 404: reason = "The requested item or service couldn’t be found. Refresh and try again."
++            case 408, 504: reason = "The request timed out. Check your connection."
++            case 409 where upload: reason = "The server reported a conflict. Check upload history before retrying. Keep your original media."
++            case 409: reason = "The server reported a conflict. Refresh the current information before trying again."
++            case 413: reason = "The request was too large. Reduce the size and try again."
++            case 415: reason = "This format isn’t supported. Choose another file."
++            case 429: reason = "Too many requests. Wait a moment before trying again."
++            case 500...599: reason = "The service hit a problem. Wait a moment before trying again."
++            default: reason = "The service couldn’t complete this request. Try again later."
++            }
++        }
++        let reference = ["x-amzn-requestid", "x-amz-request-id", "x-request-id"]
++            .compactMap { response?.value(forHTTPHeaderField: $0) }
++            .first { UUID(uuidString: $0) != nil || $0.range(of: "^[A-Z0-9]{16}$", options: .regularExpression) != nil }
++        let hint = finish && status != 409 ? " Check upload history before resending." : ""
++        // Preserve the queue's original deletion gate, including its exact error key.
++        return Self(step: step, reason: reason + hint, code: "\(prefix)-\(status)-\(tag)",
++                    requestID: reference, blocked: prefix.hasPrefix("UPL-") && !transfer && status == 409 && json?["error"] as? String == deletion)
++    }
++
++    static func local(_ error: Error, _ step: String, _ prefix: String) -> Self {
++        if let known = error as? Self { return known }
++        var reason = "The operation couldn’t finish. Try again and share this code if it continues."
++        var tag = "UNKNOWN"
++        if (error as NSError).domain == "LookSee.HardNegativeDeviceVerification" {
++            reason = "Device verification didn’t finish. Reopen LookSee before retrying."
++            tag = "DEVICE"
++        } else if let network = error as? URLError {
++            tag = "NET\(network.code.rawValue)"
++            switch network.code {
++            case .notConnectedToInternet: reason = "You’re offline. Reconnect before trying again."
++            case .timedOut: reason = "The request timed out. Check your connection."
++            case .networkConnectionLost: reason = "The connection dropped. Reconnect before trying again."
++            case .badServerResponse: reason = "The service returned an unreadable response. Try again shortly."
++            case .cancelled: reason = "The request was cancelled."
++            case .fileDoesNotExist: reason = "The saved file is missing. Check the original recording."
++            default: reason = "Couldn’t reach the service. Check your connection and try again."
++            }
++        } else if error is DecodingError {
++            reason = "LookSee couldn’t read the service response. Report this code if it continues."
++            tag = "DECODE"
++        } else if error is CancellationError {
++            reason = "The request was cancelled."
++            tag = "CANCELLED"
++        } else if let file = error as? CocoaError {
++            tag = "FILE-\(file.code.rawValue)"
++            switch file.code {
++            case .fileWriteOutOfSpace: reason = "Free up space on this device before trying again."
++            case .fileReadNoSuchFile: reason = "The saved file is missing. Check the original recording."
++            default: reason = "LookSee couldn’t prepare the data. Try again."
++            }
++        }
++        if prefix.hasSuffix("-SAVE") { reason += " Check upload history before resending." }
++        return Self(step: step, reason: reason, code: "\(prefix)-\(tag)")
++    }
++}
++
++struct UploadFailureDetails: View {
++    let report: String
++    @State private var expanded = false
++    @State private var copied = false
++    var body: some View {
++        VStack(alignment: .leading, spacing: 8) {
++            Button(expanded ? "Hide details" : "View details") { expanded.toggle() }
++            if expanded {
++                Text(report).font(.caption.monospaced()).textSelection(.enabled)
++                    .fixedSize(horizontal: false, vertical: true)
++                Button(copied ? "Copied" : "Copy error details") {
++                    UIPasteboard.general.string = report
++                    copied = true
++                }
++            }
++        }
++        .font(.caption.bold())
++        .buttonStyle(.borderless)
++        .onChange(of: report) { _, _ in copied = false; expanded = false }
++    }
++}
+diff --git a/ios/LookSeeProto/Models/ModelService.swift b/ios/LookSeeProto/Models/ModelService.swift
+index c741bd2..9723729 100644
+--- a/ios/LookSeeProto/Models/ModelService.swift
++++ b/ios/LookSeeProto/Models/ModelService.swift
+@@ -199,7 +199,7 @@ private enum ModelReleaseError: LocalizedError {
+             return "The server returned an invalid HTTP response."
+ 
+         case .serverError(let statusCode):
+-            return "The server returned HTTP \(statusCode)."
++            return LookSeeFailure.http(statusCode, "", "Find recognition models", "MODEL-LIST").localizedDescription
+ 
+         case .missingModelURL(let clusterID):
+             return "Cluster \(clusterID) did not include a model download URL."
+@@ -232,10 +232,10 @@ private enum ModelReleaseError: LocalizedError {
+             return "The manifest class count \(actual) does not match the API value \(expected)."
+ 
+         case .modelDownloadFailed(let statusCode):
+-            return "The model download returned HTTP \(statusCode)."
++            return LookSeeFailure.http(statusCode, "", "Download recognition model", "MODEL-FILE").localizedDescription
+ 
+         case .manifestDownloadFailed(let statusCode):
+-            return "The landmark manifest download returned HTTP \(statusCode)."
++            return LookSeeFailure.http(statusCode, "", "Download landmark labels", "MODEL-LABELS").localizedDescription
+ 
+         case .missingMLPackage(let clusterID):
+             return "No .mlpackage was found in the downloaded ZIP for cluster \(clusterID)."
+@@ -307,12 +307,12 @@ class ModelService: ObservableObject {
+         } catch let error as DecodingError {
+             print("❌ Decoding error: \(error)")
+             state = .failed(
+-                "Failed to decode response: \(error.localizedDescription)"
++                "LookSee couldn’t read the model list. Refresh and report this build if it continues. [MODEL-DECODE]"
+             )
+         } catch {
+             print("❌ Request error: \(error)")
+             state = .failed(
+-                "Request failed: \(error.localizedDescription)"
++                (error as? ModelReleaseError)?.localizedDescription ?? LookSeeFailure.local(error, "Load recognition models", "MODEL").localizedDescription
+             )
+         }
+     }
+diff --git a/ios/LookSeeProto/Models/NearbyLandmarkService.swift b/ios/LookSeeProto/Models/NearbyLandmarkService.swift
+index 6d05c95..8aaefc4 100644
+--- a/ios/LookSeeProto/Models/NearbyLandmarkService.swift
++++ b/ios/LookSeeProto/Models/NearbyLandmarkService.swift
+@@ -41,11 +41,7 @@ final class NearbyLandmarkService: ObservableObject {
+ 
+             guard (200...299).contains(http.statusCode) else {
+                 let bodyStr = String(data: data, encoding: .utf8) ?? ""
+-                throw NSError(
+-                    domain: "NearbyLandmarkService",
+-                    code: http.statusCode,
+-                    userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode): \(bodyStr)"]
+-                )
++                throw LookSeeFailure.http(http.statusCode, bodyStr, "Find nearby landmarks", "NEARBY", response: http)
+             }
+ 
+             let decoded = try JSONDecoder().decode(NearbyLandmarksResponse.self, from: data)
+@@ -54,7 +50,7 @@ final class NearbyLandmarkService: ObservableObject {
+ 
+         } catch {
+             // Keep existing landmarks in memory on transient network/403 errors so pins don't vanish
+-            errorMessage = error.localizedDescription
++            errorMessage = LookSeeFailure.local(error, "Find nearby landmarks", "NEARBY").localizedDescription
+             print("🚨 BACKEND ERROR: \(error)")
+         }
+ 
+diff --git a/ios/LookSeeProto/Models/PromotionService.swift b/ios/LookSeeProto/Models/PromotionService.swift
+index 1462637..b9335e9 100644
+--- a/ios/LookSeeProto/Models/PromotionService.swift
++++ b/ios/LookSeeProto/Models/PromotionService.swift
+@@ -98,13 +98,17 @@ final class PromotionService: ObservableObject {
+             let (data, response) = try await URLSession.shared.data(for: req)
+             guard let http = response as? HTTPURLResponse,
+                   (200...299).contains(http.statusCode) else {
+-                errorMessage = "Failed to load promotions."
++                if let http = response as? HTTPURLResponse {
++                    errorMessage = LookSeeFailure.http(http.statusCode, "", "Load promotions", "PROMO-LOAD", response: http).localizedDescription
++                } else {
++                    errorMessage = "Unexpected response. Try again. [PROMO-LOAD-RESPONSE]"
++                }
+                 return
+             }
+             let decoded = try JSONDecoder().decode(PromotionListResponse.self, from: data)
+             promotions = decoded.items
+         } catch {
+-            errorMessage = "Failed to load promotions: \(error.localizedDescription)"
++            errorMessage = LookSeeFailure.local(error, "Load promotions", "PROMO-LOAD").localizedDescription
+         }
+     }
+     // Add this inside the PromotionService class
+@@ -187,7 +191,7 @@ final class PromotionService: ObservableObject {
+             )
+             promotions.append(created)
+         } catch {
+-            errorMessage = "Failed to create promotion: \(error.localizedDescription)"
++            errorMessage = LookSeeFailure.local(error, "Create promotion", "PROMO-CREATE").localizedDescription
+         }
+     }
+ 
+@@ -230,7 +234,11 @@ final class PromotionService: ObservableObject {
+             let (data, response) = try await URLSession.shared.data(for: req)
+             guard let http = response as? HTTPURLResponse,
+                   (200...299).contains(http.statusCode) else {
+-                errorMessage = "Failed to update promotion."
++                if let http = response as? HTTPURLResponse {
++                    errorMessage = LookSeeFailure.http(http.statusCode, "", "Update promotion", "PROMO-UPDATE", response: http).localizedDescription
++                } else {
++                    errorMessage = "Unexpected response. Try again. [PROMO-UPDATE-RESPONSE]"
++                }
+                 return
+             }
+             let updated = try JSONDecoder().decode(PromotionPayload.self, from: data)
+@@ -238,7 +246,7 @@ final class PromotionService: ObservableObject {
+                 promotions[index] = updated
+             }
+         } catch {
+-            errorMessage = "Failed to update promotion: \(error.localizedDescription)"
++            errorMessage = LookSeeFailure.local(error, "Update promotion", "PROMO-UPDATE").localizedDescription
+         }
+     }
+ 
+@@ -267,12 +275,16 @@ final class PromotionService: ObservableObject {
+             let (_, response) = try await URLSession.shared.data(for: req)
+             guard let http = response as? HTTPURLResponse,
+                   (200...299).contains(http.statusCode) else {
+-                errorMessage = "Failed to delete promotion."
++                if let http = response as? HTTPURLResponse {
++                    errorMessage = LookSeeFailure.http(http.statusCode, "", "Delete promotion", "PROMO-DELETE", response: http).localizedDescription
++                } else {
++                    errorMessage = "Unexpected response. Try again. [PROMO-DELETE-RESPONSE]"
++                }
+                 return
+             }
+             promotions.removeAll { $0.id == promotionId }
+         } catch {
+-            errorMessage = "Failed to delete promotion: \(error.localizedDescription)"
++            errorMessage = LookSeeFailure.local(error, "Delete promotion", "PROMO-DELETE").localizedDescription
+         }
+     }
+ 
+@@ -296,7 +308,8 @@ final class PromotionService: ObservableObject {
+         guard let http = response as? HTTPURLResponse,
+               (200...299).contains(http.statusCode) else {
+             let body = String(data: data, encoding: .utf8) ?? ""
+-            throw ServiceError.badStatus(body)
++            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
++            throw LookSeeFailure.http(http.statusCode, body, "Create promotion", "PROMO-CREATE", response: http)
+         }
+         return try JSONDecoder().decode(responseType, from: data)
+     }
+@@ -307,11 +320,3 @@ final class PromotionService: ObservableObject {
+ private struct PromotionListResponse: Decodable {
+     let items: [PromotionPayload]
+ }
+-
+-private enum ServiceError: LocalizedError {
+-    case badStatus(String)
+-    var errorDescription: String? {
+-        if case .badStatus(let msg) = self { return msg }
+-        return nil
+-    }
+-}
+diff --git a/ios/LookSeeProto/Models/StripeCheckoutView.swift b/ios/LookSeeProto/Models/StripeCheckoutView.swift
+index 8f410c0..79b9ada 100644
+--- a/ios/LookSeeProto/Models/StripeCheckoutView.swift
++++ b/ios/LookSeeProto/Models/StripeCheckoutView.swift
+@@ -160,18 +160,18 @@ struct StripeCheckoutView: View {
+         await request.signWithAppAttest(idToken: idToken)
+ 
+         do {
+-            let (data, _) = try await URLSession.shared.data(for: request)
+-            
+-            if let rawString = String(data: data, encoding: .utf8) {
+-                print("RAW AWS RESPONSE: \(rawString)")
++            let (data, response) = try await URLSession.shared.data(for: request)
++            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
++            guard (200...299).contains(http.statusCode) else {
++                throw LookSeeFailure.http(http.statusCode, "", "Set up checkout", "BILL-SETUP", response: http)
+             }
+-            
++
+             let json = try JSONSerialization.jsonObject(with: data, options: []) as? [String: Any]
+             guard let setupIntent = json?["setupIntent"] as? String,
+                   let ephemeralKey = json?["ephemeralKey"] as? String,
+                   let customerId = json?["customer"] as? String,
+                   let publishableKey = json?["publishableKey"] as? String else {
+-                errorMessage = "Invalid response from server"
++                errorMessage = "Checkout setup was incomplete. Reopen checkout and try again. [BILL-SETUP-DATA]"
+                 return
+             }
+             
+@@ -185,7 +185,7 @@ struct StripeCheckoutView: View {
+                 self.paymentSheet = PaymentSheet(setupIntentClientSecret: setupIntent, configuration: configuration)
+             }
+         } catch {
+-            errorMessage = "Network error: \(error.localizedDescription)"
++            errorMessage = LookSeeFailure.local(error, "Set up checkout", "BILL-SETUP").localizedDescription
+         }
+     }
+     
+diff --git a/ios/LookSeeProto/Models/UploadService.swift b/ios/LookSeeProto/Models/UploadService.swift
+index e6a3fa7..d279921 100644
+--- a/ios/LookSeeProto/Models/UploadService.swift
++++ b/ios/LookSeeProto/Models/UploadService.swift
+@@ -73,7 +73,7 @@ final class UploadService: ObservableObject {
+         case invalidURL
+         case invalidResponse
+         case missingImageData
+-        case badStatus(Int, String)
++        case missingFile
+ 
+         var errorDescription: String? {
+             switch self {
+@@ -81,36 +81,13 @@ final class UploadService: ObservableObject {
+             case .missingLabel: return String(localized: "Please enter a landmark label before uploading.")
+             case .notSignedIn: return String(localized: "You must be signed in before uploading.")
+             case .tokensUnavailable: return String(localized: "We could not access your secure login token. Please sign out, sign back in, and try again.")
+-            case .noMediaSelected: return String(localized: "Please record one or more videos (totaling at least 15 seconds) or take one landmark photo.")
++            case .noMediaSelected: return String(localized: "LookSee couldn’t find readable media for this upload. Check the original video or photo.")
+             case .multipleMediaSelected: return String(localized: "Please select either video(s) or a photo, not both.")
+             case .invalidURL: return String(localized: "The server returned an invalid upload link. Please try again.")
+             case .invalidResponse: return String(localized: "The server returned an unexpected response. Please try again.")
++            case .missingFile: return "The saved video is missing. Check the original recording."
+             case .missingImageData: return String(localized: "The selected photo could not be prepared for upload.")
+-            case .badStatus(let code, let msg):
+-                if code == 401 || code == 403 { return String(localized: "Backend Error (403): \(msg)") }
+-                if code == 400 || code == 409 {
+-                    let trimmed = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+-                    if let data = trimmed.data(using: .utf8),
+-                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+-                       let cleanMsg = (json["error"] as? String ?? json["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+-                       !cleanMsg.isEmpty {
+-                        return cleanMsg
+-                    }
+-                    if !trimmed.isEmpty,
+-                       trimmed.count <= 300,
+-                       !trimmed.hasPrefix("<"),
+-                       !trimmed.hasPrefix("{"),
+-                       !trimmed.localizedCaseInsensitiveContains("<html"),
+-                       !trimmed.localizedCaseInsensitiveContains("<!doctype") {
+-                        return trimmed
+-                    }
+-                }
+-                if code == 404 { return String(localized: "The upload service could not find the requested resource.") }
+-                if code == 408 { return String(localized: "The upload request timed out. Please try again.") }
+-                if code == 413 { return String(localized: "The selected media file is too large to upload.") }
+-                if code == 429 { return String(localized: "Too many upload attempts were made. Please wait a moment and try again.") }
+-                if code >= 500 { return String(localized: "The LookSee service is temporarily unavailable. Please try again shortly.") }
+-                return String(localized: "The upload could not be completed. Server error \(code).")
++
+             }
+         }
+     }
+@@ -136,6 +113,8 @@ final class UploadService: ObservableObject {
+         isUploading = true
+         defer { isUploading = false }
+ 
++        var step = "Check media"
++        var code = "UPL-CHECK"
+         do {
+             updateStage(
+                 .validating,
+@@ -173,6 +152,8 @@ final class UploadService: ObservableObject {
+                     detail: String(localized: "This should only take a moment.")
+                 )
+ 
++                step = "Start upload"
++                code = "UPL-INIT"
+                 let initResponse = try await initSubmission(initRequest, token: idToken)
+ 
+                 updateStage(
+@@ -182,6 +163,8 @@ final class UploadService: ObservableObject {
+                     detail: String(localized: "Keep LookSee open while your photo is uploaded.")
+                 )
+ 
++                step = "Send media"
++                code = "UPL-SEND"
+                 try await postToS3(presignedPost: initResponse.uploadUrl, contentType: contentType, videoURL: nil, image: image)
+ 
+                 var uploadedThumbKey: String? = nil
+@@ -219,6 +202,8 @@ final class UploadService: ObservableObject {
+                     nonce: UUID().uuidString
+                 )
+ 
++                step = "Confirm upload"
++                code = "UPL-SAVE"
+                 try await completeSubmission(completeRequest, token: idToken)
+ 
+                 updateStage(
+@@ -238,6 +223,8 @@ final class UploadService: ObservableObject {
+                 detail: String(localized: "Stitching \(videoURLs.count) clip(s) into one video.")
+             )
+ 
++            step = "Combine clips"
++            code = "UPL-MERGE"
+             let mergedURL = try await VideoMerger.mergeAndValidate(clipURLs: videoURLs, minimumDuration: minimumCombinedVideoDuration)
+ 
+             defer { if !videoURLs.contains(mergedURL) { try? FileManager.default.removeItem(at: mergedURL) } }
+@@ -255,6 +242,8 @@ final class UploadService: ObservableObject {
+                 detail: String(localized: "This should only take a moment.")
+             )
+ 
++            step = "Start upload"
++            code = "UPL-INIT"
+             let initResponse = try await initSubmission(initRequest, token: idToken)
+ 
+             updateStage(
+@@ -264,6 +253,8 @@ final class UploadService: ObservableObject {
+                 detail: String(localized: "Videos can take a little longer. Keep LookSee open until the upload finishes.")
+             )
+ 
++            step = "Send media"
++            code = "UPL-SEND"
+             try await postToS3(presignedPost: initResponse.uploadUrl, contentType: contentType, videoURL: mergedURL, image: nil)
+ 
+             var uploadedThumbKey: String? = nil
+@@ -301,6 +292,8 @@ final class UploadService: ObservableObject {
+                 nonce: UUID().uuidString
+             )
+ 
++            step = "Confirm upload"
++            code = "UPL-SAVE"
+             try await completeSubmission(completeRequest, token: idToken)
+ 
+             updateStage(
+@@ -313,13 +306,25 @@ final class UploadService: ObservableObject {
+             return PositiveSubmissionResult(submissionId: initResponse.submissionId, landmarkId: landmarkId, mediaKind: mediaKind, s3Key: initResponse.s3Key)
+ 
+         } catch {
++            let failure: LookSeeFailure
++            if let validation = error as? UploadError {
++                failure = LookSeeFailure(step: step, reason: validation.localizedDescription, code: code + "-VALIDATION")
++            } else if let merge = error as? VideoMergeError {
++                if case .exportFailed = merge {
++                    failure = LookSeeFailure(step: step, reason: "Video export failed. Check available storage and try again.", code: "UPL-MERGE-EXPORT")
++                } else {
++                    failure = LookSeeFailure(step: step, reason: merge.localizedDescription, code: "UPL-MERGE-CLIPS")
++                }
++            } else {
++                failure = LookSeeFailure.local(error, step, code)
++            }
+             updateStage(
+                 .failed,
+                 progress: progress,
+                 status: String(localized: "Upload couldn’t be completed"),
+-                detail: userFriendlyMessage(for: error)
++                detail: failure.localizedDescription
+             )
+-            throw error
++            throw failure
+         }
+     }
+ 
+@@ -404,22 +409,6 @@ final class UploadService: ObservableObject {
+         self.detail = newDetail
+     }
+ 
+-    private func userFriendlyMessage(for error: Error) -> String {
+-        if let mergeError = error as? VideoMergeError { return mergeError.localizedDescription }
+-        if let uploadError = error as? UploadError { return uploadError.localizedDescription }
+-        if let urlError = error as? URLError {
+-            switch urlError.code {
+-            case .notConnectedToInternet: return String(localized: "No internet connection was found. Your information is still on this screen, so reconnect and try again.")
+-            case .timedOut: return String(localized: "The upload took too long. Check your connection and try again.")
+-            case .networkConnectionLost: return String(localized: "The connection was interrupted. Your information is still on this screen, so you can retry.")
+-            case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return String(localized: "LookSee could not connect to the upload service. Please check your connection and try again.")
+-            case .cancelled: return String(localized: "The upload was cancelled.")
+-            default: return String(localized: "A network problem interrupted the upload. Please check your connection and try again.")
+-            }
+-        }
+-        return error.localizedDescription
+-    }
+-
+     private func getCognitoIDToken() async throws -> String {
+         let session = try await Amplify.Auth.fetchAuthSession()
+         guard session.isSignedIn else { throw UploadError.notSignedIn }
+@@ -534,7 +523,7 @@ final class UploadService: ObservableObject {
+         }
+ 
+         await AppAttestGlobalLock.shared.release()
+-        try validateAPIResponse(response, data: data)
++        try validateAPIResponse(response, data: data, step: "Start landmark media", code: "UPL-INIT")
+ 
+         do {
+             return try JSONDecoder().decode(InitSubmissionResponse.self, from: data)
+@@ -566,7 +555,7 @@ final class UploadService: ObservableObject {
+         }
+ 
+         if let videoURL = videoURL {
+-            guard FileManager.default.fileExists(atPath: videoURL.path) else { throw UploadError.noMediaSelected }
++            guard FileManager.default.fileExists(atPath: videoURL.path) else { throw UploadError.missingFile }
+             let videoData = try Data(contentsOf: videoURL)
+             let filename = videoURL.lastPathComponent
+ 
+@@ -600,7 +589,7 @@ final class UploadService: ObservableObject {
+             if let data = data, let errorString = String(data: data, encoding: .utf8) {
+                 print("❌ S3 ERROR: \(errorString)")
+             }
+-            throw UploadError.badStatus(httpResponse.statusCode, String(localized: "The S3 media upload failed."))
++            throw LookSeeFailure.http(httpResponse.statusCode, "", "Send landmark media", "UPL-SEND", response: httpResponse)
+         }
+     }
+ 
+@@ -710,15 +699,15 @@ final class UploadService: ObservableObject {
+         }
+ 
+         await AppAttestGlobalLock.shared.release()
+-        try validateAPIResponse(response, data: data)
++        try validateAPIResponse(response, data: data, step: "Confirm landmark media", code: "UPL-SAVE")
+     }
+ 
+-    private func validateAPIResponse(_ response: URLResponse, data: Data) throws {
++    private func validateAPIResponse(_ response: URLResponse, data: Data, step: String, code: String) throws {
+         guard let httpResponse = response as? HTTPURLResponse else { throw UploadError.invalidResponse }
+         let bodyString = String(data: data, encoding: .utf8) ?? ""
+         print("🌐 API Response [\(httpResponse.statusCode)]: \(bodyString)")
+         guard (200...299).contains(httpResponse.statusCode) else {
+-            throw UploadError.badStatus(httpResponse.statusCode, bodyString)
++            throw LookSeeFailure.http(httpResponse.statusCode, bodyString, step, code, response: httpResponse)
+         }
+     }
+ }
+diff --git a/ios/LookSeeProto/Services/NegativeVideoCameraService.swift b/ios/LookSeeProto/Services/NegativeVideoCameraService.swift
+index 22c995b..56d6249 100644
+--- a/ios/LookSeeProto/Services/NegativeVideoCameraService.swift
++++ b/ios/LookSeeProto/Services/NegativeVideoCameraService.swift
+@@ -226,7 +226,7 @@ extension NegativeVideoCameraService: AVCaptureFileOutputRecordingDelegate {
+                 let finishedSuccessfully = (error.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool) ?? false
+ 
+                 if !finishedSuccessfully {
+-                    self.errorMessage = "Failed to record video: \(error.localizedDescription)"
++                    self.errorMessage = "Reference recording stopped. Check available storage and camera access before recording again. [CAM-RECORD-\((error as NSError).code)]"
+                     return
+                 }
+ 
+diff --git a/ios/LookSeeProto/Services/OfflineMediaManager.swift b/ios/LookSeeProto/Services/OfflineMediaManager.swift
+index f89f272..81cb1b4 100644
+--- a/ios/LookSeeProto/Services/OfflineMediaManager.swift
++++ b/ios/LookSeeProto/Services/OfflineMediaManager.swift
+@@ -48,6 +48,7 @@ class OfflineMediaManager: ObservableObject {
+     func prioritizeAndRetry(media: ArchivedMedia) {
+         if let index = archivedItems.firstIndex(where: { $0.id == media.id }) {
+             guard archivedItems[index].deletionBlocked != true else { return }
++            archivedItems[index].uploadReport = nil
+             archivedItems[index].lastUploadError = nil
+             archivedItems[index].dateSaved = Date(timeIntervalSince1970: 0)
+             archivedItems.sort { $0.dateSaved < $1.dateSaved }
+@@ -59,8 +60,9 @@ class OfflineMediaManager: ObservableObject {
+         }
+     }
+ 
+-    func recordUploadFailure(id: UUID, message: String, deletionBlocked: Bool) {
++    func recordUploadFailure(id: UUID, message: String, deletionBlocked: Bool, report: String? = nil) {
+         guard let index = archivedItems.firstIndex(where: { $0.id == id }) else { return }
++        archivedItems[index].uploadReport = report
+         archivedItems[index].lastUploadError = message
+         archivedItems[index].deletionBlocked = deletionBlocked
+         saveArchive()
+@@ -72,6 +74,7 @@ class OfflineMediaManager: ObservableObject {
+ 
+     func clearRetryableFailures() {
+         for index in archivedItems.indices where archivedItems[index].deletionBlocked != true {
++            archivedItems[index].uploadReport = nil
+             archivedItems[index].lastUploadError = nil
+             if let targetId = archivedItems[index].landmarkId ?? archivedItems[index].queueLandmarkId {
+                 VariableContainer.shared.markLandmarkProcessingNewData(landmarkId: targetId)
+diff --git a/ios/LookSeeProto/UI Files/BusinessAnalyticsView.swift b/ios/LookSeeProto/UI Files/BusinessAnalyticsView.swift
+index d72a24a..54555c0 100644
+--- a/ios/LookSeeProto/UI Files/BusinessAnalyticsView.swift	
++++ b/ios/LookSeeProto/UI Files/BusinessAnalyticsView.swift	
+@@ -130,17 +130,16 @@ class BusinessAnalyticsViewModel: ObservableObject {
+                     self.data = decoded.analytics
+                     self.isLoading = false
+                 } catch {
+-                    let rawString = String(data: data, encoding: .utf8) ?? "Unreadable data"
+-                    self.errorMessage = "AWS sent back: \(rawString)"
++                    self.errorMessage = "LookSee couldn’t read the analytics data. Refresh and report this build if it continues. [STATS-DECODE]"
+                     self.isLoading = false
+                 }
+             } else {
+                 let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+-                self.errorMessage = "Failed to load data. Status Code: \(statusCode)"
++                self.errorMessage = LookSeeFailure.http(statusCode, "", "Load analytics", "STATS", response: response as? HTTPURLResponse).localizedDescription
+                 self.isLoading = false
+             }
+         } catch {
+-            self.errorMessage = error.localizedDescription
++            self.errorMessage = LookSeeFailure.local(error, "Load analytics", "STATS").localizedDescription
+             self.isLoading = false
+         }
+     }
+diff --git a/ios/LookSeeProto/UI Files/BusinessLandmarkDetailView.swift b/ios/LookSeeProto/UI Files/BusinessLandmarkDetailView.swift
+index 0f99fb8..5970845 100644
+--- a/ios/LookSeeProto/UI Files/BusinessLandmarkDetailView.swift	
++++ b/ios/LookSeeProto/UI Files/BusinessLandmarkDetailView.swift	
+@@ -159,6 +159,9 @@ struct BusinessLandmarkDetailView: View {
+     }
+ 
+     private func sanitizedErrorMessage(_ error: Error) -> String? {
++        if error is URLError || error is DecodingError {
++            return LookSeeFailure.local(error, "Landmark request", "LANDMARK").localizedDescription
++        }
+         let raw = error.localizedDescription
+         if raw.localizedCaseInsensitiveContains("<!DOCTYPE HTML") ||
+            raw.localizedCaseInsensitiveContains("<HTML>") ||
+@@ -1530,7 +1533,7 @@ struct BusinessLandmarkDetailView: View {
+             if let uploadErrorMessage {
+                 HStack(alignment: .top, spacing: 8) {
+                     Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+-                    Text(uploadErrorMessage).font(.system(size: 13, weight: .bold)).foregroundColor(.orange)
++                    Text(uploadErrorMessage).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).font(.system(size: 13, weight: .bold)).foregroundColor(.orange)
+                 }.padding(.top, 8)
+             }
+         }
+@@ -2181,6 +2184,7 @@ struct BusinessLandmarkDetailView: View {
+     }
+ 
+     private func isDeletionBlockedUpload(_ error: Error) -> Bool {
++        if let failure = error as? LookSeeFailure { return failure.blocked }
+         guard let serviceError = error as? BusinessLandmarkServiceError,
+               case let .badStatus(statusCode, body) = serviceError,
+               statusCode == 409,
+@@ -2244,6 +2248,7 @@ struct BusinessLandmarkDetailView: View {
+         }
+ 
+         var completedCount = 0
++        var failures: [String] = []
+         var failedCount = 0
+         var overLimitVideoCount = 0
+         var deletionBlocked = false
+@@ -2282,8 +2287,12 @@ struct BusinessLandmarkDetailView: View {
+                 if case .videoExceedsMaximumDuration = error {
+                     overLimitVideoCount += 1
+                 }
++                failures.append("Item \(index + 1) — \(error.localizedDescription)")
+             } catch {
+                 failedCount += 1
++                let description = (error as? BusinessLandmarkServiceError)?.localizedDescription
++                    ?? LookSeeFailure.local(error, "Upload media", "GALLERY").localizedDescription
++                failures.append("Item \(index + 1) — \(description)")
+                 print("[BusinessMediaUpload] Failed:", String(reflecting: error))
+                 print("[BusinessMediaUpload] Details:", error.localizedDescription)
+                 if isDeletionBlockedUpload(error) {
+@@ -2308,27 +2317,11 @@ struct BusinessLandmarkDetailView: View {
+                 switch datasetRole { case .positive: selectedPositiveMediaItems.removeAll(); case .hardNegative: selectedNegativeMediaItems.removeAll() }
+             } else {
+                 uploadStatusMessage = completedCount > 0 ? "\(completedCount) item\(completedCount == 1 ? "" : "s") uploaded successfully." : nil
+-                let otherFailureCount = failedCount - overLimitVideoCount - (deletionBlocked ? 1 : 0)
+-                var errorMessages: [String] = []
+-
+-                if deletionBlocked {
+-                    errorMessages.append(deletionBlockedUploadMessage)
+-                }
+-
+-                if overLimitVideoCount > 0 {
+-                    let maxLimit = Int(datasetRole == .positive ? maxPositiveVideoDuration : maxNegativeVideoDuration)
+-                    errorMessages.append(
+-                        "\(overLimitVideoCount) video\(overLimitVideoCount == 1 ? " was" : "s were") not uploaded. Gallery videos must be \(maxLimit) seconds or shorter."
+-                    )
++                let unattempted = items.count - completedCount - failedCount
++                if deletionBlocked && unattempted > 0 {
++                    failures.append("Remaining items skipped because deletion was requested (\(unattempted)).")
+                 }
+-
+-                if otherFailureCount > 0 {
+-                    errorMessages.append(
+-                        "\(otherFailureCount) other item\(otherFailureCount == 1 ? "" : "s") failed to upload. Please try again."
+-                    )
+-                }
+-
+-                uploadErrorMessage = errorMessages.joined(separator: " ")
++                uploadErrorMessage = failures.joined(separator: "\n\n")
+ 
+                 if completedCount > 0 || overLimitVideoCount > 0 {
+                     switch datasetRole {
+diff --git a/ios/LookSeeProto/UI Files/BusinessLandmarksView.swift b/ios/LookSeeProto/UI Files/BusinessLandmarksView.swift
+index 55cb495..9d66db2 100644
+--- a/ios/LookSeeProto/UI Files/BusinessLandmarksView.swift	
++++ b/ios/LookSeeProto/UI Files/BusinessLandmarksView.swift	
+@@ -405,6 +405,11 @@ struct BusinessLandmarksView: View {
+                 selectionSummaryCard
+             }
+ 
++            if let error = viewModel.errorMessage {
++                Text("Couldn’t refresh landmarks. " + error)
++                    .font(.footnote).foregroundStyle(.red).padding(.horizontal, 20)
++                    .textSelection(.enabled)
++            }
+             activeLandmarksListContent
+         }
+     }
+@@ -413,6 +418,8 @@ struct BusinessLandmarksView: View {
+     private var activeLandmarksListContent: some View {
+         if viewModel.isLoading && viewModel.landmarks.isEmpty {
+             loadingView
++        } else if viewModel.landmarks.isEmpty && viewModel.errorMessage != nil {
++            EmptyView()
+         } else if viewModel.landmarks.isEmpty {
+             Text("No active business landmarks.")
+                 .font(.system(size: 15, weight: .medium))
+@@ -766,40 +773,46 @@ struct BusinessLandmarksView: View {
+     @ViewBuilder
+     private func pendingRow(for item: ArchivedMedia) -> some View {
+         let isUploading = uploadManager.currentlyUploadingId == item.id
+-        Button {
+-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+-            if !isUploading && item.deletionBlocked != true { draftToEdit = item }
+-        } label: {
+-            HStack(spacing: 16) {
+-                ZStack {
+-                    Color(uiColor: .tertiarySystemFill)
+-                    Image(systemName: item.isVideo ? "video.fill" : "photo.fill").font(.system(size: 18)).foregroundColor(.primary)
+-                }.frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+-
+-                VStack(alignment: .leading, spacing: 4) {
+-                    Text(item.title).font(.system(size: 16, weight: .bold, design: .rounded)).foregroundColor(.primary)
+-                    if isUploading {
++        VStack(alignment: .leading, spacing: 0) {
++            HStack(spacing: 8) {
++                Button {
++                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
++                    if !isUploading && item.deletionBlocked != true { draftToEdit = item }
++                } label: {
++                    HStack(spacing: 16) {
++                        ZStack {
++                            Color(uiColor: .tertiarySystemFill)
++                            Image(systemName: item.isVideo ? "video.fill" : "photo.fill").font(.system(size: 18)).foregroundColor(.primary)
++                        }.frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
++
+                         VStack(alignment: .leading, spacing: 4) {
+-                            Text("Uploading...").font(.system(size: 12, weight: .bold, design: .rounded)).foregroundColor(primaryColor)
+-                            ProgressView(value: uploadManager.currentUploadProgress).progressViewStyle(.linear).tint(primaryColor)
++                            Text(item.title).font(.system(size: 16, weight: .bold, design: .rounded)).foregroundColor(.primary)
++                            if isUploading {
++                                VStack(alignment: .leading, spacing: 4) {
++                                    Text("Uploading...").font(.system(size: 12, weight: .bold, design: .rounded)).foregroundColor(primaryColor)
++                                    ProgressView(value: uploadManager.currentUploadProgress).progressViewStyle(.linear).tint(primaryColor)
++                                }
++                            } else if let message = item.lastUploadError {
++                                Label(item.deletionBlocked == true ? "Upload blocked" : "Upload failed", systemImage: "exclamationmark.triangle.fill")
++                                    .font(.system(size: 12, weight: .bold, design: .rounded))
++                                    .foregroundColor(.red)
++                                Text(item.uploadReport == nil && message.hasPrefix("Upload conflict.") ? "The server reported a conflict (409). Check upload history before retrying. Keep your original media." : message)
++                                    .font(.system(size: 12))
++                                    .foregroundColor(.secondary)
++                                    .multilineTextAlignment(.leading)
++                                    .fixedSize(horizontal: false, vertical: true)
++                            } else {
++                                HStack(spacing: 4) {
++                                    Image(systemName: "clock.fill").font(.system(size: 10))
++                                    Text("Queued").font(.system(size: 12, weight: .bold, design: .rounded))
++                                }
++                                .foregroundColor(.orange)
++                            }
+                         }
+-                    } else if let message = item.lastUploadError {
+-                        Label(item.deletionBlocked == true ? "Upload blocked" : "Upload failed", systemImage: "exclamationmark.triangle.fill")
+-                            .font(.system(size: 12, weight: .bold, design: .rounded))
+-                            .foregroundColor(.red)
+-                        Text(message)
+-                            .font(.system(size: 12))
+-                            .foregroundColor(.secondary)
+-                            .multilineTextAlignment(.leading)
+-                            .fixedSize(horizontal: false, vertical: true)
+-                    } else {
+-                        HStack(spacing: 4) {
+-                            Image(systemName: "clock.fill").font(.system(size: 10))
+-                            Text("Queued").font(.system(size: 12, weight: .bold, design: .rounded))
+-                        }
+-                        .foregroundColor(.orange)
+                     }
++                    .contentShape(Rectangle())
+                 }
++                .buttonStyle(.plain)
+                 Spacer()
+                 if !isUploading {
+                     Button {
+@@ -810,8 +823,11 @@ struct BusinessLandmarksView: View {
+                     }
+                 }
+             }
+-            .padding(.horizontal, 20).padding(.vertical, 12)
++            if !isUploading, item.lastUploadError != nil, let report = item.uploadReport {
++                UploadFailureDetails(report: report).padding(.top, 6)
++            }
+         }
++        .padding(.horizontal, 20).padding(.vertical, 12)
+     }
+ 
+     private var selectionSummaryCard: some View {
+diff --git a/ios/LookSeeProto/UI Files/LandmarkRecord.swift b/ios/LookSeeProto/UI Files/LandmarkRecord.swift
+index fb61ad3..8d28673 100644
+--- a/ios/LookSeeProto/UI Files/LandmarkRecord.swift	
++++ b/ios/LookSeeProto/UI Files/LandmarkRecord.swift	
+@@ -834,7 +834,7 @@ struct LandmarkRecord: View {
+                 } catch {
+                     await MainActor.run {
+                         self.pickedVideoURLs = urlsToStitch
+-                        self.statusText = String(localized: "Selected \(self.pickedVideoURLs.count) videos.")
++                        self.statusText = String(localized: "Couldn’t combine the clips. All \(self.pickedVideoURLs.count) clips remain selected. [CAM-MERGE]")
+                     }
+                 }
+             } else {
+diff --git a/ios/LookSeeProto/UI Files/QuickUploadView.swift b/ios/LookSeeProto/UI Files/QuickUploadView.swift
+index 96bc29b..6395eb1 100644
+--- a/ios/LookSeeProto/UI Files/QuickUploadView.swift	
++++ b/ios/LookSeeProto/UI Files/QuickUploadView.swift	
+@@ -35,6 +35,7 @@ struct QuickUploadView: View {
+     private let accentCyan = Color(red: 0.0, green: 0.8, blue: 1.0)
+     private let primaryBlue = Color(red: 0.11, green: 0.22, blue: 0.55)
+ 
++    @State private var uploadFailure: LookSeeFailure?
+     var body: some View {
+         NavigationStack {
+             ZStack {
+@@ -233,6 +234,13 @@ struct QuickUploadView: View {
+                     isVideo: $isVideo
+                 )
+             }
++            .alert("Upload failed", isPresented: Binding(
++                get: { uploadFailure != nil },
++                set: { if !$0 { uploadFailure = nil } }
++            ), presenting: uploadFailure) { failure in
++                Button("Copy error details") { UIPasteboard.general.string = failure.report }
++                Button("OK", role: .cancel) {}
++            } message: { failure in Text(failure.localizedDescription) }
+             .alert(limitAlertTitle, isPresented: $showLimitAlert) {
+                 Button("OK", role: .cancel) { }
+             } message: {
+@@ -273,6 +281,7 @@ struct QuickUploadView: View {
+             }
+             
+         } catch {
++            uploadFailure = LookSeeFailure.local(error, "Quick upload", "QUICK")
+             print("❌ QuickUpload Failed: \(error.localizedDescription)")
+         }
+     }
+diff --git a/ios/LookSeeProto/UI Files/Tier2LandmarkRecord.swift b/ios/LookSeeProto/UI Files/Tier2LandmarkRecord.swift
+index 793f711..1d8d906 100644
+--- a/ios/LookSeeProto/UI Files/Tier2LandmarkRecord.swift	
++++ b/ios/LookSeeProto/UI Files/Tier2LandmarkRecord.swift	
+@@ -58,6 +58,7 @@ struct Tier2LandmarkRecord: View {
+     }
+     private var areNegativePhotosLocked: Bool { uploadService.isUploading || hardNegativeUploadService.isUploading }
+ 
++    @State private var uploadFailure: LookSeeFailure?
+     var body: some View {
+         ZStack {
+             Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+@@ -121,7 +122,14 @@ struct Tier2LandmarkRecord: View {
+                 if !hardNegativeUploadService.isUploading { hardNegativeUploadService.reset() }
+             })
+         }
+-        .alert("Invalid Video Length", isPresented: $showVideoDurationAlert) { Button("OK", role: .cancel) { } } message: { Text(videoDurationAlertMessage) }
++        .alert("Upload failed", isPresented: Binding(
++                get: { uploadFailure != nil },
++                set: { if !$0 { uploadFailure = nil } }
++            ), presenting: uploadFailure) { failure in
++                Button("Copy error details") { UIPasteboard.general.string = failure.report }
++                Button("OK", role: .cancel) {}
++            } message: { failure in Text(failure.localizedDescription) }
++            .alert("Invalid Video Length", isPresented: $showVideoDurationAlert) { Button("OK", role: .cancel) { } } message: { Text(videoDurationAlertMessage) }
+         .alert("Discard this upload?", isPresented: $showDiscardAlert) {
+             Button("Discard", role: .destructive) { clearScreen() }
+             Button("Cancel", role: .cancel) { }
+@@ -662,7 +670,13 @@ struct Tier2LandmarkRecord: View {
+                 _ = try await uploadService.upload(idToken: idToken, label: selectedLandmark.label, landmarkId: selectedLandmark.landmarkId, landmarkLabel: selectedLandmark.label, shortDescription: selectedLandmark.shortDescription, userDescription: nil, latitude: extractedLatitude ?? locationManager.latitude, longitude: extractedLongitude ?? locationManager.longitude, horizontalAccuracy: locationManager.horizontalAccuracy, videoURLs: [url], image: nil)
+                 if let negativeVideo = capturedNegativeVideo { _ = try await hardNegativeUploadService.upload(landmarkId: selectedLandmark.landmarkId, idToken: idToken, video: negativeVideo) }
+                 clearScreen(); statusText = "Media uploaded successfully."
+-            } catch { print("Tier-2 upload failed:", error.localizedDescription) }
++            } catch {
++                var failure = LookSeeFailure.local(error, "Landmark upload", "TIER2")
++                if failure.code.hasPrefix("NEG-") {
++                    failure = LookSeeFailure(step: "Main upload succeeded. " + failure.step, reason: failure.reason, code: failure.code, requestID: failure.requestID)
++                }
++                uploadFailure = failure
++            }
+         }
+     }
+ 
+diff --git a/ios/LookSeeProto/ViewModels/AuthViewModel.swift b/ios/LookSeeProto/ViewModels/AuthViewModel.swift
+index 07724ad..299aa8a 100644
+--- a/ios/LookSeeProto/ViewModels/AuthViewModel.swift
++++ b/ios/LookSeeProto/ViewModels/AuthViewModel.swift
+@@ -184,7 +184,7 @@ class AuthViewModel: ObservableObject {
+             isSignedIn = false
+             return false
+         } catch {
+-            errorMessage = String(localized: "Something went wrong. Please try again.")
++            errorMessage = LookSeeFailure.local(error, "Sign in", "AUTH-LOGIN").localizedDescription
+             isSignedIn = false
+             return false
+         }
+@@ -917,8 +917,20 @@ class AuthViewModel: ObservableObject {
+         case .service(_, _, let underlyingError):
+             let description = underlyingError.map { "\($0)" } ?? ""
+             if description.contains("UserNotFound") { return String(localized: "No account found with that email.") }
+-            return String(localized: "Something went wrong. Please try again.")
+-        default: return String(localized: "Something went wrong. Please try again.")
++            if description.contains("TooManyRequests") || description.contains("LimitExceeded") {
++                return "Too many account requests. Wait a few minutes and try again. [AUTH-LIMIT]"
++            }
++            if description.contains("PasswordResetRequired") {
++                return "Choose Forgot Password to reset your password before signing in. [AUTH-RESET]"
++            }
++            if description.contains("InvalidPassword") {
++                return "Check the password requirements and choose another password. [AUTH-PASSWORD]"
++            }
++            if let network = underlyingError as? URLError {
++                return LookSeeFailure.local(network, "Verify account", "AUTH").localizedDescription
++            }
++            return "The account service couldn’t verify this request. Try again shortly. [AUTH-SERVICE]"
++        default: return "Account verification couldn’t finish. Reopen LookSee and try again. [AUTH-VERIFY]"
+         }
+     }
+ 

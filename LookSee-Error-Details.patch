@@ -1,0 +1,186 @@
+diff --git a/ios/LookSeeProto/Detection/AutoUploadManager.swift b/ios/LookSeeProto/Detection/AutoUploadManager.swift
+index 95843d6..2ff4be4 100644
+--- a/ios/LookSeeProto/Detection/AutoUploadManager.swift
++++ b/ios/LookSeeProto/Detection/AutoUploadManager.swift
+@@ -219,8 +219,8 @@ class AutoUploadManager: ObservableObject {
+                 await authVM.fetchUserUsageStats()
+             } catch {
+                 let failure = LookSeeFailure.local(error, phase, "QUEUE")
+-                let context = phase == "negative reference" ? "Main upload succeeded. " : ""
+-                manager.recordUploadFailure(id: media.id, message: context + failure.summary,
++                let context = phase == "negative reference" ? "Main upload succeeded. Reference video failed. " : ""
++                manager.recordUploadFailure(id: media.id, message: context + failure.reason,
+                                             deletionBlocked: failure.blocked, report: context + failure.report)
+                 print("[UploadQueue] Failed item=\(media.id) phase=\(phase): \(failure.code)")
+             }
+diff --git a/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift b/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift
+index 69cfd5d..c9efd4c 100644
+--- a/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift
++++ b/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift
+@@ -49,3 +49,31 @@ struct UploadFailureTests {
+         #expect(a.reason != b.reason)
+     }
+ }
++
++extension UploadFailureTests {
++    @Test func reportPreservesFullIdentifierAndStage() throws {
++        let id = UUID().uuidString
++        let failure = LookSeeFailure(step: "Confirm upload", reason: "Conflict", code: "UPL-SAVE-409-HTTP", requestID: id)
++        let report = "SIMULATED • LOCAL TEST\n" + failure.report
++        let fields = try #require(UploadReportFields(report))
++        #expect(fields.simulated)
++        #expect(fields.http == "409")
++        #expect(fields.stage == "Upload confirmation")
++        #expect(fields.request == id)
++        #expect(report.contains("UTC: "))
++        #expect(report.contains(id))
++    }
++
++    @Test func offlineReportHasNoHTTPStatus() throws {
++        let error = LookSeeFailure.local(URLError(.notConnectedToInternet), "Send", "UPL-SEND")
++        let fields = try #require(UploadReportFields(error.report))
++        #expect(fields.http == nil)
++        #expect(fields.request == nil)
++        #expect(!fields.simulated)
++    }
++
++    @Test func legacyReportUsesPlainTextFallback() {
++        let legacy = UploadReportFields("Start upload — Conflict\nUPL-INIT-409-HTTP")
++        #expect(legacy == nil)
++    }
++}
+diff --git a/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift b/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift
+index c752733..d3480fd 100644
+--- a/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift
++++ b/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift
+@@ -70,7 +70,7 @@ struct LookSeeErrorSimulator: View {
+ 
+         init(_ choice: Scenario, confirm: Bool) {
+             let value = choice.makeFailure(confirm: confirm)
+-            let note = choice == .reference ? "Main upload succeeded. " : ""
++            let note = choice == .reference ? "Main upload succeeded. Reference video failed. " : ""
+             failure = value
+             context = note
+             model = choice == .model
+@@ -109,7 +109,7 @@ struct LookSeeErrorSimulator: View {
+                     Label(sample.model ? "Download failed" : (sample.failure.blocked ? "Upload blocked" : "Upload failed"),
+                           systemImage: "exclamationmark.triangle.fill")
+                         .foregroundStyle(.red).font(.subheadline.bold())
+-                    Text(sample.context + sample.failure.summary)
++                    Text(sample.context + sample.failure.reason)
+                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                     UploadFailureDetails(report: sample.report).id(sample.report)
+                 }
+diff --git a/ios/LookSeeProto/Models/LookSeeFailure.swift b/ios/LookSeeProto/Models/LookSeeFailure.swift
+index 161f539..33993fc 100644
+--- a/ios/LookSeeProto/Models/LookSeeFailure.swift
++++ b/ios/LookSeeProto/Models/LookSeeFailure.swift
+@@ -12,12 +12,20 @@ nonisolated struct LookSeeFailure: LocalizedError, Sendable {
+     var summary: String { "\(step) — \(reason)" }
+     var errorDescription: String? { "\(summary) [\(code)]" }
+ 
++    private var displayStage: String {
++        if code.hasPrefix("UPL-INIT-") { return "Upload initialization" }
++        if code.hasPrefix("UPL-SAVE-") { return "Upload confirmation" }
++        if code.hasPrefix("UPL-SEND-") { return "Media transfer" }
++        return step
++    }
++
+     var report: String {
+         let app = Bundle.main
+         let version = app.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+         let build = app.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+-        var lines = [summary, code, Date().ISO8601Format(), "LookSee \(version) (\(build))"]
+-        if let requestID { lines.append("Request ID \(requestID)") }
++        var lines = [reason, "Stage: \(displayStage)", "Code: \(code)",
++                     "UTC: \(Date().ISO8601Format())", "App: LookSee \(version) (\(build))"]
++        if let requestID { lines.append("Request ID: \(requestID)") }
+         return lines.joined(separator: "\n")
+     }
+ 
+@@ -109,19 +117,80 @@ nonisolated struct LookSeeFailure: LocalizedError, Sendable {
+     }
+ }
+ 
++// Parse only the labeled fields we generate. Older saved reports remain readable.
++nonisolated struct UploadReportFields {
++    let stage: String
++    let code: String
++    let date: Date
++    let app: String
++    let request: String?
++    let simulated: Bool
++    var http: String? {
++        let parts = code.split(separator: "-")
++        guard parts.count >= 4, let value = Int(parts[2]), (100...599).contains(value) else { return nil }
++        return String(value)
++    }
++
++    init?(_ report: String) {
++        let lines = report.components(separatedBy: "\n")
++        func field(_ prefix: String) -> String? {
++            lines.first(where: { $0.hasPrefix(prefix) }).map { String($0.dropFirst(prefix.count)) }
++        }
++        guard let stage = field("Stage: "), let code = field("Code: "),
++              let timestamp = field("UTC: "), let date = ISO8601DateFormatter().date(from: timestamp),
++              let app = field("App: ") else { return nil }
++        self.stage = stage
++        self.code = code
++        self.date = date
++        self.app = app
++        request = field("Request ID: ")
++        simulated = lines.first == "SIMULATED • LOCAL TEST"
++    }
++}
++
+ struct UploadFailureDetails: View {
+     let report: String
+     @State private var expanded = false
+     @State private var copied = false
++
++    private func row(_ title: String, _ value: String) -> some View {
++        VStack(alignment: .leading, spacing: 2) {
++            Text(title).foregroundStyle(.secondary).font(.caption)
++            Text(value).font(.footnote.monospacedDigit()).textSelection(.enabled)
++                .fixedSize(horizontal: false, vertical: true)
++        }
++        .accessibilityElement(children: .combine)
++    }
++
+     var body: some View {
+-        VStack(alignment: .leading, spacing: 8) {
+-            Button(expanded ? "Hide details" : "View details") { expanded.toggle() }
++        VStack(alignment: .leading, spacing: 10) {
++            Button {
++                expanded.toggle()
++            } label: {
++                Label(expanded ? "Hide technical details" : "View technical details",
++                      systemImage: expanded ? "chevron.up" : "chevron.down")
++            }
+             if expanded {
+-                Text(report).font(.caption.monospaced()).textSelection(.enabled)
+-                    .fixedSize(horizontal: false, vertical: true)
+-                Button(copied ? "Copied" : "Copy error details") {
++                Divider()
++                if let info = UploadReportFields(report) {
++                    if info.simulated { Text("SIMULATED • LOCAL TEST").foregroundStyle(.secondary) }
++                    row("Stage", info.stage)
++                    if let status = info.http { row("HTTP status", status) }
++                    row("Error code", info.code)
++                    row("Local time", info.date.formatted(.dateTime.month().day().year().hour().minute().second().timeZone()))
++                    row("App version", info.app)
++                    if let id = info.request {
++                        row("Request ID", id.count > 16 ? String(id.prefix(8)) + "…" + String(id.suffix(4)) : id)
++                    }
++                } else {
++                    Text(report).font(.caption.monospaced()).textSelection(.enabled)
++                        .fixedSize(horizontal: false, vertical: true)
++                }
++                Button {
+                     UIPasteboard.general.string = report
+                     copied = true
++                } label: {
++                    Label(copied ? "Copied" : "Copy error details", systemImage: copied ? "checkmark" : "doc.on.doc")
+                 }
+             }
+         }
