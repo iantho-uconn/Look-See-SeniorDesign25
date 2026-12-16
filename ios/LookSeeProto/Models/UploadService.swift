@@ -74,6 +74,7 @@ final class UploadService: ObservableObject {
         case invalidResponse
         case missingImageData
         case missingFile
+        case badStatus(Int, String)
 
         var errorDescription: String? {
             switch self {
@@ -620,16 +621,6 @@ final class UploadService: ObservableObject {
             }
         }
 
-        if let videoURL = videoURL {
-            guard FileManager.default.fileExists(atPath: videoURL.path) else { throw UploadError.missingFile }
-            let videoData = try Data(contentsOf: videoURL)
-            let filename = videoURL.lastPathComponent
-
-            body.append("--\(boundary)\r\n".data(using: .utf8)!)
-            body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n".data(using: .utf8)!)
-            body.append("Content-Type: \(contentType)\r\n\r\n".data(using: .utf8)!)
-            body.append(videoData)
-            body.append("\r\n".data(using: .utf8)!)
         do {
             for (key, value) in presignedPost.fields {
                 try writeString("--\(boundary)\r\n")
@@ -638,7 +629,7 @@ final class UploadService: ObservableObject {
             }
 
             if let videoURL = videoURL {
-                guard FileManager.default.fileExists(atPath: videoURL.path) else { throw UploadError.noMediaSelected }
+                guard FileManager.default.fileExists(atPath: videoURL.path) else { throw UploadError.missingFile }
                 let filename = videoURL.lastPathComponent
                 try writeString("--\(boundary)\r\n")
                 try writeString("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n")
