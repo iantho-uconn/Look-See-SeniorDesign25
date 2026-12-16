@@ -834,7 +834,7 @@ struct LandmarkRecord: View {
                 } catch {
                     await MainActor.run {
                         self.pickedVideoURLs = urlsToStitch
-                        self.statusText = String(localized: "Selected \(self.pickedVideoURLs.count) videos.")
+                        self.statusText = String(localized: "Couldn’t combine the clips. All \(self.pickedVideoURLs.count) clips remain selected. [CAM-MERGE]")
                     }
                 }
             } else {

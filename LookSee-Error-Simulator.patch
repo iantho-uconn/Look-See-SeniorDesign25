@@ -1,0 +1,247 @@
+diff --git a/ios/LookSeeProto/LookSeeProto.xcodeproj/xcshareddata/xcschemes/LookSee Error Simulator.xcscheme b/ios/LookSeeProto/LookSeeProto.xcodeproj/xcshareddata/xcschemes/LookSee Error Simulator.xcscheme
+new file mode 100644
+index 0000000..bbf0fe8
+--- /dev/null
++++ b/ios/LookSeeProto/LookSeeProto.xcodeproj/xcshareddata/xcschemes/LookSee Error Simulator.xcscheme	
+@@ -0,0 +1,92 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<Scheme
++   LastUpgradeVersion = "2630"
++   version = "1.7">
++   <BuildAction
++      parallelizeBuildables = "YES"
++      buildImplicitDependencies = "YES"
++      buildArchitectures = "Automatic">
++      <BuildActionEntries>
++         <BuildActionEntry
++            buildForTesting = "YES"
++            buildForRunning = "YES"
++            buildForProfiling = "YES"
++            buildForArchiving = "YES"
++            buildForAnalyzing = "YES">
++            <BuildableReference
++               BuildableIdentifier = "primary"
++               BlueprintIdentifier = "3C918F9C2E9ECE5F00AF5DAF"
++               BuildableName = "LookSeeProto.app"
++               BlueprintName = "LookSeeProto"
++               ReferencedContainer = "container:LookSeeProto.xcodeproj">
++            </BuildableReference>
++         </BuildActionEntry>
++      </BuildActionEntries>
++   </BuildAction>
++   <TestAction
++      buildConfiguration = "Debug"
++      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
++      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
++      shouldUseLaunchSchemeArgsEnv = "YES"
++      shouldAutocreateTestPlan = "YES">
++   </TestAction>
++   <LaunchAction
++      buildConfiguration = "Debug"
++      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
++      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
++      launchStyle = "0"
++      useCustomWorkingDirectory = "NO"
++      ignoresPersistentStateOnLaunch = "NO"
++      debugDocumentVersioning = "YES"
++      debugServiceExtension = "internal"
++      allowLocationSimulation = "NO">
++      <BuildableProductRunnable
++         runnableDebuggingMode = "0">
++         <BuildableReference
++            BuildableIdentifier = "primary"
++            BlueprintIdentifier = "3C918F9C2E9ECE5F00AF5DAF"
++            BuildableName = "LookSeeProto.app"
++            BlueprintName = "LookSeeProto"
++            ReferencedContainer = "container:LookSeeProto.xcodeproj">
++         </BuildableReference>
++      </BuildableProductRunnable>
++      <CommandLineArguments>
++         <CommandLineArgument
++            argument = "-LookSeeConsentEEA"
++            isEnabled = "YES">
++         </CommandLineArgument>
++         <CommandLineArgument
++            argument = "-LookSeeResetConsent"
++            isEnabled = "NO">
++         </CommandLineArgument>
++      </CommandLineArguments>
++      <LocationScenarioReference
++         identifier = "../../ITlo.gpx"
++         referenceType = "0">
++      </LocationScenarioReference>
++   </LaunchAction>
++   <ProfileAction
++      buildConfiguration = "Release"
++      shouldUseLaunchSchemeArgsEnv = "YES"
++      savedToolIdentifier = ""
++      useCustomWorkingDirectory = "NO"
++      debugDocumentVersioning = "YES">
++      <BuildableProductRunnable
++         runnableDebuggingMode = "0">
++         <BuildableReference
++            BuildableIdentifier = "primary"
++            BlueprintIdentifier = "3C918F9C2E9ECE5F00AF5DAF"
++            BuildableName = "LookSeeProto.app"
++            BlueprintName = "LookSeeProto"
++            ReferencedContainer = "container:LookSeeProto.xcodeproj">
++         </BuildableReference>
++      </BuildableProductRunnable>
++   </ProfileAction>
++   <AnalyzeAction
++      buildConfiguration = "Debug">
++   </AnalyzeAction>
++   <ArchiveAction
++      buildConfiguration = "Release"
++      revealArchiveInOrganizer = "YES">
++   </ArchiveAction>
++</Scheme>
+diff --git a/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift b/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift
+new file mode 100644
+index 0000000..c752733
+--- /dev/null
++++ b/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift
+@@ -0,0 +1,125 @@
++#if DEBUG
++import SwiftUI
++import Foundation
++
++struct LookSeeErrorSimulator: View {
++    private enum Scenario: String, CaseIterable {
++        case conflict = "409 · Unknown conflict"
++        case duplicate = "409 · Duplicate submission"
++        case deletion = "409 · Deletion requested"
++        case invalid = "400 · Invalid request"
++        case auth = "401 · Sign-in"
++        case denied = "403 · Access denied"
++        case device = "403 · Device verification"
++        case missing = "404 · Missing item"
++        case size = "413 · File too large"
++        case format = "415 · Unsupported format"
++        case limit = "429 · Rate limit"
++        case server = "500 · Server error"
++        case unavailable = "503 · Service unavailable"
++        case storage = "403 · S3 transfer"
++        case reference = "500 · Reference video"
++        case model = "403 · Model download"
++        case timeout = "Network timeout"
++        case offline = "Offline"
++        case dropped = "Connection lost"
++
++        func makeFailure(confirm: Bool) -> LookSeeFailure {
++            let step = confirm ? "Confirm landmark media" : "Start landmark media"
++            let prefix = confirm ? "UPL-SAVE" : "UPL-INIT"
++            func http(_ status: Int, _ body: String = "", at name: String? = nil,
++                      code: String? = nil) -> LookSeeFailure {
++                // Construct an in-memory response only. No request is sent.
++                let response = URL(string: "https://example.invalid").flatMap { url in
++                    HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
++                                    headerFields: ["x-amzn-requestid": UUID().uuidString])
++                }
++                return LookSeeFailure.http(status, body, name ?? step, code ?? prefix, response: response)
++            }
++            switch self {
++            case .conflict: return http(409, #"{"error":"PRIVATE_TEST_MARKER"}"#)
++            case .duplicate: return http(409, #"{"code":"DUPLICATE_SUBMISSION"}"#)
++            case .deletion: return http(409, #"{"error":"Landmark deletion has been requested. Uploads are blocked."}"#)
++            case .invalid: return http(400)
++            case .auth: return http(401)
++            case .denied: return http(403)
++            case .device: return http(403, "Device not registered")
++            case .missing: return http(404)
++            case .size: return http(413)
++            case .format: return http(415)
++            case .limit: return http(429)
++            case .server: return http(500)
++            case .unavailable: return http(503)
++            case .storage: return http(403, at: "Send landmark media", code: "UPL-SEND")
++            case .reference: return http(500, at: "Confirm reference video", code: "NEG-SAVE")
++            case .model: return http(403, at: "Download recognition model", code: "MODEL-FILE")
++            case .timeout: return .local(URLError(.timedOut), step, prefix)
++            case .offline: return .local(URLError(.notConnectedToInternet), step, prefix)
++            case .dropped: return .local(URLError(.networkConnectionLost), step, prefix)
++            }
++        }
++
++        var fixedStage: Bool { self == .storage || self == .reference || self == .model }
++    }
++
++    private struct Sample {
++        let failure: LookSeeFailure
++        let report: String
++        let context: String
++        let model: Bool
++
++        init(_ choice: Scenario, confirm: Bool) {
++            let value = choice.makeFailure(confirm: confirm)
++            let note = choice == .reference ? "Main upload succeeded. " : ""
++            failure = value
++            context = note
++            model = choice == .model
++            report = "SIMULATED • LOCAL TEST\n" + note + value.report
++        }
++    }
++
++    @State private var scenario = Scenario.conflict
++    @State private var confirm = false
++    @State private var sample = Sample(.conflict, confirm: false)
++
++    var body: some View {
++        Form {
++            Section {
++                Picker("Scenario", selection: $scenario) {
++                    ForEach(Scenario.allCases, id: \.rawValue) { item in
++                        Text(item.rawValue).tag(item)
++                    }
++                }
++                .pickerStyle(.menu)
++                if !scenario.fixedStage {
++                    Picker("Stage", selection: $confirm) {
++                        Text("Start upload").tag(false)
++                        Text("Confirm upload").tag(true)
++                    }
++                    .pickerStyle(.segmented)
++                }
++            } footer: {
++                Text("Local preview only. Request IDs are simulated. Your upload queue and token balance stay unchanged.")
++            }
++
++            Section(sample.model ? "Model preview" : "Pending uploads preview") {
++                VStack(alignment: .leading, spacing: 10) {
++                    Label(sample.model ? "Recognition model" : "Yellowfin Tang",
++                          systemImage: sample.model ? "cube" : "video.fill").font(.headline)
++                    Label(sample.model ? "Download failed" : (sample.failure.blocked ? "Upload blocked" : "Upload failed"),
++                          systemImage: "exclamationmark.triangle.fill")
++                        .foregroundStyle(.red).font(.subheadline.bold())
++                    Text(sample.context + sample.failure.summary)
++                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
++                    UploadFailureDetails(report: sample.report).id(sample.report)
++                }
++                .padding(.vertical, 6)
++            }
++        }
++        .navigationTitle("Error Simulator")
++        .navigationBarTitleDisplayMode(.inline)
++        .onChange(of: scenario) { _, choice in sample = Sample(choice, confirm: confirm) }
++        .onChange(of: confirm) { _, value in sample = Sample(scenario, confirm: value) }
++    }
++}
++#endif
+diff --git a/ios/LookSeeProto/UI Files/Settings.swift b/ios/LookSeeProto/UI Files/Settings.swift
+index f9ed054..21a1904 100644
+--- a/ios/LookSeeProto/UI Files/Settings.swift	
++++ b/ios/LookSeeProto/UI Files/Settings.swift	
+@@ -327,6 +327,13 @@ struct Settings: View {
+                     }
+                     .buttonStyle(.plain)
+ 
++                    #if DEBUG
++                    NavigationLink { LookSeeErrorSimulator() } label: {
++                        settingsRow(icon: "testtube.2", iconBg: .indigo, title: "Error Simulator", showDivider: true)
++                    }
++                    .buttonStyle(.plain)
++                    #endif
++
+                     NavigationLink { Help() } label: { settingsRow(icon: "questionmark.circle.fill", iconBg: .orange, title: "Help & Support", showDivider: true) }
+                     .buttonStyle(.plain)
+                     

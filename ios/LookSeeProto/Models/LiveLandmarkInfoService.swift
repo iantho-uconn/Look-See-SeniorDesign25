@@ -63,7 +63,7 @@ enum LiveLandmarkInfoServiceError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .badStatus(let statusCode, let body):
-            return "Live landmark info API error \(statusCode): \(body)"
+            return LookSeeFailure.http(statusCode, body, "Load landmark details", "INFO").localizedDescription
         }
     }
 }

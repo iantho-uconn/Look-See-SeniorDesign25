@@ -73,7 +73,7 @@ final class UploadService: ObservableObject {
         case invalidURL
         case invalidResponse
         case missingImageData
-        case badStatus(Int, String)
+        case missingFile
 
         var errorDescription: String? {
             switch self {
@@ -81,10 +81,11 @@ final class UploadService: ObservableObject {
             case .missingLabel: return String(localized: "Please enter a landmark label before uploading.")
             case .notSignedIn: return String(localized: "You must be signed in before uploading.")
             case .tokensUnavailable: return String(localized: "We could not access your secure login token. Please sign out, sign back in, and try again.")
-            case .noMediaSelected: return String(localized: "Please record one or more videos (totaling at least 15 seconds) or take one landmark photo.")
+            case .noMediaSelected: return String(localized: "LookSee couldn’t find readable media for this upload. Check the original video or photo.")
             case .multipleMediaSelected: return String(localized: "Please select either video(s) or a photo, not both.")
             case .invalidURL: return String(localized: "The server returned an invalid upload link. Please try again.")
             case .invalidResponse: return String(localized: "The server returned an unexpected response. Please try again.")
+            case .missingFile: return "The saved video is missing. Check the original recording."
             case .missingImageData: return String(localized: "The selected photo could not be prepared for upload.")
             case .badStatus(let code, let msg):
                 if code == 401 {
@@ -150,6 +151,8 @@ final class UploadService: ObservableObject {
         isUploading = true
         defer { isUploading = false }
 
+        var step = "Check media"
+        var code = "UPL-CHECK"
         do {
             updateStage(
                 .validating,
@@ -187,6 +190,8 @@ final class UploadService: ObservableObject {
                     detail: String(localized: "This should only take a moment.")
                 )
 
+                step = "Start upload"
+                code = "UPL-INIT"
                 let initResponse = try await initSubmission(initRequest, token: idToken)
 
                 updateStage(
@@ -196,6 +201,8 @@ final class UploadService: ObservableObject {
                     detail: String(localized: "Keep LookSee open while your photo is uploaded.")
                 )
 
+                step = "Send media"
+                code = "UPL-SEND"
                 try await postToS3(presignedPost: initResponse.uploadUrl, contentType: contentType, videoURL: nil, image: image)
 
                 var uploadedThumbKey: String? = nil
@@ -235,6 +242,8 @@ final class UploadService: ObservableObject {
                     nonce: UUID().uuidString
                 )
 
+                step = "Confirm upload"
+                code = "UPL-SAVE"
                 try await completeSubmission(completeRequest, token: idToken)
 
                 updateStage(
@@ -254,6 +263,8 @@ final class UploadService: ObservableObject {
                 detail: String(localized: "Stitching \(videoURLs.count) clip(s) into one video.")
             )
 
+            step = "Combine clips"
+            code = "UPL-MERGE"
             let mergedURL = try await VideoMerger.mergeAndValidate(clipURLs: videoURLs, minimumDuration: minimumCombinedVideoDuration)
 
             defer { if !videoURLs.contains(mergedURL) { try? FileManager.default.removeItem(at: mergedURL) } }
@@ -271,6 +282,8 @@ final class UploadService: ObservableObject {
                 detail: String(localized: "This should only take a moment.")
             )
 
+            step = "Start upload"
+            code = "UPL-INIT"
             let initResponse = try await initSubmission(initRequest, token: idToken)
 
             updateStage(
@@ -280,6 +293,8 @@ final class UploadService: ObservableObject {
                 detail: String(localized: "Videos can take a little longer. Keep LookSee open until the upload finishes.")
             )
 
+            step = "Send media"
+            code = "UPL-SEND"
             try await postToS3(presignedPost: initResponse.uploadUrl, contentType: contentType, videoURL: mergedURL, image: nil)
 
             var uploadedThumbKey: String? = nil
@@ -319,6 +334,8 @@ final class UploadService: ObservableObject {
                 nonce: UUID().uuidString
             )
 
+            step = "Confirm upload"
+            code = "UPL-SAVE"
             try await completeSubmission(completeRequest, token: idToken)
 
             updateStage(
@@ -331,13 +348,25 @@ final class UploadService: ObservableObject {
             return PositiveSubmissionResult(submissionId: initResponse.submissionId, landmarkId: landmarkId, mediaKind: mediaKind, s3Key: initResponse.s3Key)
 
         } catch {
+            let failure: LookSeeFailure
+            if let validation = error as? UploadError {
+                failure = LookSeeFailure(step: step, reason: validation.localizedDescription, code: code + "-VALIDATION")
+            } else if let merge = error as? VideoMergeError {
+                if case .exportFailed = merge {
+                    failure = LookSeeFailure(step: step, reason: "Video export failed. Check available storage and try again.", code: "UPL-MERGE-EXPORT")
+                } else {
+                    failure = LookSeeFailure(step: step, reason: merge.localizedDescription, code: "UPL-MERGE-CLIPS")
+                }
+            } else {
+                failure = LookSeeFailure.local(error, step, code)
+            }
             updateStage(
                 .failed,
                 progress: progress,
                 status: String(localized: "Upload couldn’t be completed"),
-                detail: userFriendlyMessage(for: error)
+                detail: failure.localizedDescription
             )
-            throw error
+            throw failure
         }
     }
 
@@ -420,22 +449,6 @@ final class UploadService: ObservableObject {
         self.progress = min(max(newProgress, 0), 1)
         self.status = newStatus
         self.detail = newDetail
-    }
-
-    private func userFriendlyMessage(for error: Error) -> String {
-        if let mergeError = error as? VideoMergeError { return mergeError.localizedDescription }
-        if let uploadError = error as? UploadError { return uploadError.localizedDescription }
-        if let urlError = error as? URLError {
-            switch urlError.code {
-            case .notConnectedToInternet: return String(localized: "No internet connection was found. Your information is still on this screen, so reconnect and try again.")
-            case .timedOut: return String(localized: "The upload took too long. Check your connection and try again.")
-            case .networkConnectionLost: return String(localized: "The connection was interrupted. Your information is still on this screen, so you can retry.")
-            case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return String(localized: "LookSee could not connect to the upload service. Please check your connection and try again.")
-            case .cancelled: return String(localized: "The upload was cancelled.")
-            default: return String(localized: "A network problem interrupted the upload. Please check your connection and try again.")
-            }
-        }
-        return error.localizedDescription
     }
 
     private func getCognitoIDToken() async throws -> String {
@@ -552,7 +565,7 @@ final class UploadService: ObservableObject {
         }
 
         await AppAttestGlobalLock.shared.release()
-        try validateAPIResponse(response, data: data)
+        try validateAPIResponse(response, data: data, step: "Start landmark media", code: "UPL-INIT")
 
         do {
             return try JSONDecoder().decode(InitSubmissionResponse.self, from: data)
@@ -607,6 +620,16 @@ final class UploadService: ObservableObject {
             }
         }
 
+        if let videoURL = videoURL {
+            guard FileManager.default.fileExists(atPath: videoURL.path) else { throw UploadError.missingFile }
+            let videoData = try Data(contentsOf: videoURL)
+            let filename = videoURL.lastPathComponent
+
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n".data(using: .utf8)!)
+            body.append("Content-Type: \(contentType)\r\n\r\n".data(using: .utf8)!)
+            body.append(videoData)
+            body.append("\r\n".data(using: .utf8)!)
         do {
             for (key, value) in presignedPost.fields {
                 try writeString("--\(boundary)\r\n")
@@ -671,7 +694,7 @@ final class UploadService: ObservableObject {
             if let data = data, let errorString = String(data: data, encoding: .utf8) {
                 print("❌ S3 ERROR: \(errorString)")
             }
-            throw UploadError.badStatus(httpResponse.statusCode, String(localized: "The S3 media upload failed."))
+            throw LookSeeFailure.http(httpResponse.statusCode, "", "Send landmark media", "UPL-SEND", response: httpResponse)
         }
     }
 
@@ -783,15 +806,15 @@ final class UploadService: ObservableObject {
         }
 
         await AppAttestGlobalLock.shared.release()
-        try validateAPIResponse(response, data: data)
+        try validateAPIResponse(response, data: data, step: "Confirm landmark media", code: "UPL-SAVE")
     }
 
-    private func validateAPIResponse(_ response: URLResponse, data: Data) throws {
+    private func validateAPIResponse(_ response: URLResponse, data: Data, step: String, code: String) throws {
         guard let httpResponse = response as? HTTPURLResponse else { throw UploadError.invalidResponse }
         let bodyString = String(data: data, encoding: .utf8) ?? ""
         print("🌐 API Response [\(httpResponse.statusCode)]: \(bodyString)")
         guard (200...299).contains(httpResponse.statusCode) else {
-            throw UploadError.badStatus(httpResponse.statusCode, bodyString)
+            throw LookSeeFailure.http(httpResponse.statusCode, bodyString, step, code, response: httpResponse)
         }
     }
 }

@@ -24,7 +24,6 @@ final class HardNegativeUploadService: ObservableObject {
         case noVideo
         case invalidURL
         case invalidResponse
-        case badStatus(Int, String)
         case responseCountMismatch
         case missingLocalFile(String)
         case incompleteUpload
@@ -34,9 +33,8 @@ final class HardNegativeUploadService: ObservableObject {
             case .noVideo: return String(localized: "No negative video was provided.")
             case .invalidURL: return String(localized: "The upload service returned an invalid URL.")
             case .invalidResponse: return String(localized: "The server returned an invalid response.")
-            case .badStatus(let code, let body): return String(localized: "HTTP \(code): \(body)")
             case .responseCountMismatch: return String(localized: "Expected 1 upload URL, but received a different amount.")
-            case .missingLocalFile(let filename): return String(localized: "The local video could not be found: \(filename)")
+            case .missingLocalFile: return "The saved reference video is missing. Check the original recording."
             case .incompleteUpload: return String(localized: "The upload failed to complete successfully.")
             }
         }
@@ -51,6 +49,8 @@ final class HardNegativeUploadService: ObservableObject {
 
         defer { isUploading = false }
 
+        var step = "Start reference video"
+        var code = "NEG-INIT"
         do {
             let initResponse = try await initializeUpload(landmarkId: landmarkId, token: idToken, video: video)
             guard let uploadTarget = initResponse.uploads.first, initResponse.uploads.count == 1 else {
@@ -60,11 +60,15 @@ final class HardNegativeUploadService: ObservableObject {
             progress = 0.1
             status = String(localized: "Uploading negative video to S3…")
 
+            step = "Send reference video"
+            code = "NEG-SEND"
             try await uploadVideo(video, to: uploadTarget)
 
             progress = 0.85
             status = String(localized: "Finalizing negative video…")
 
+            step = "Confirm reference video"
+            code = "NEG-SAVE"
             let completeResponse = try await completeUpload(landmarkId: landmarkId, batchId: initResponse.batchId, negativeIds: [uploadTarget.negativeId], token: idToken)
 
             guard completeResponse.failedCount == 0, completeResponse.processedCount == 1 else {
@@ -85,9 +89,14 @@ final class HardNegativeUploadService: ObservableObject {
             return completeResponse
 
         } catch {
-            status = String(localized: "Negative upload failed: \(error.localizedDescription)")
-            print("❌ Hard-negative upload failed:", error)
-            throw error
+            let failure: LookSeeFailure
+            if let validation = error as? UploadError {
+                failure = LookSeeFailure(step: step, reason: validation.localizedDescription, code: code + "-VALIDATION")
+            } else {
+                failure = LookSeeFailure.local(error, step, code)
+            }
+            status = failure.localizedDescription
+            throw failure
         }
     }
 
@@ -191,7 +200,7 @@ final class HardNegativeUploadService: ObservableObject {
         }
         
         await AppAttestGlobalLock.shared.release()
-        try validateAPIResponse(response, data: data)
+        try validateAPIResponse(response, data: data, step: "Start reference video", code: "NEG-INIT")
 
         return try JSONDecoder().decode(HardNegativeInitResponse.self, from: data)
     }
@@ -237,7 +246,7 @@ final class HardNegativeUploadService: ObservableObject {
         guard (200...299).contains(httpResponse.statusCode) else {
             let errorString = String(data: responseData, encoding: .utf8) ?? ""
             print("❌ S3 POST failed for \(video.filename). Msg: \(errorString)")
-            throw UploadError.badStatus(httpResponse.statusCode, "S3 Upload failed")
+            throw LookSeeFailure.http(httpResponse.statusCode, "", "Send reference video", "NEG-SEND", response: httpResponse)
         }
     }
 
@@ -328,16 +337,16 @@ final class HardNegativeUploadService: ObservableObject {
         }
         
         await AppAttestGlobalLock.shared.release()
-        try validateAPIResponse(response, data: data)
+        try validateAPIResponse(response, data: data, step: "Confirm reference video", code: "NEG-SAVE")
 
         return try JSONDecoder().decode(HardNegativeCompleteResponse.self, from: data)
     }
 
-    private func validateAPIResponse(_ response: URLResponse, data: Data) throws {
+    private func validateAPIResponse(_ response: URLResponse, data: Data, step: String, code: String) throws {
         guard let httpResponse = response as? HTTPURLResponse else { throw UploadError.invalidResponse }
         guard (200...299).contains(httpResponse.statusCode) else {
             let body = String(data: data, encoding: .utf8) ?? ""
-            throw UploadError.badStatus(httpResponse.statusCode, body)
+            throw LookSeeFailure.http(httpResponse.statusCode, body, step, code, response: httpResponse)
         }
     }
 }

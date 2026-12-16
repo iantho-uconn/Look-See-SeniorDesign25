@@ -41,11 +41,7 @@ final class NearbyLandmarkService: ObservableObject {
 
             guard (200...299).contains(http.statusCode) else {
                 let bodyStr = String(data: data, encoding: .utf8) ?? ""
-                throw NSError(
-                    domain: "NearbyLandmarkService",
-                    code: http.statusCode,
-                    userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode): \(bodyStr)"]
-                )
+                throw LookSeeFailure.http(http.statusCode, bodyStr, "Find nearby landmarks", "NEARBY", response: http)
             }
 
             let decoded = try JSONDecoder().decode(NearbyLandmarksResponse.self, from: data)
@@ -54,7 +50,7 @@ final class NearbyLandmarkService: ObservableObject {
 
         } catch {
             // Keep existing landmarks in memory on transient network/403 errors so pins don't vanish
-            errorMessage = error.localizedDescription
+            errorMessage = LookSeeFailure.local(error, "Find nearby landmarks", "NEARBY").localizedDescription
             print("🚨 BACKEND ERROR: \(error)")
         }
 

@@ -48,6 +48,7 @@ class OfflineMediaManager: ObservableObject {
     func prioritizeAndRetry(media: ArchivedMedia) {
         if let index = archivedItems.firstIndex(where: { $0.id == media.id }) {
             guard archivedItems[index].deletionBlocked != true else { return }
+            archivedItems[index].uploadReport = nil
             archivedItems[index].lastUploadError = nil
             archivedItems[index].dateSaved = Date(timeIntervalSince1970: 0)
             archivedItems.sort { $0.dateSaved < $1.dateSaved }
@@ -59,8 +60,9 @@ class OfflineMediaManager: ObservableObject {
         }
     }
 
-    func recordUploadFailure(id: UUID, message: String, deletionBlocked: Bool) {
+    func recordUploadFailure(id: UUID, message: String, deletionBlocked: Bool, report: String? = nil) {
         guard let index = archivedItems.firstIndex(where: { $0.id == id }) else { return }
+        archivedItems[index].uploadReport = report
         archivedItems[index].lastUploadError = message
         archivedItems[index].deletionBlocked = deletionBlocked
         saveArchive()
@@ -72,6 +74,7 @@ class OfflineMediaManager: ObservableObject {
 
     func clearRetryableFailures() {
         for index in archivedItems.indices where archivedItems[index].deletionBlocked != true {
+            archivedItems[index].uploadReport = nil
             archivedItems[index].lastUploadError = nil
             if let targetId = archivedItems[index].landmarkId ?? archivedItems[index].queueLandmarkId {
                 VariableContainer.shared.markLandmarkProcessingNewData(landmarkId: targetId)

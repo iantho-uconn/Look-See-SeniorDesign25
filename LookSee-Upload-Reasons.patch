@@ -1,0 +1,135 @@
+diff --git a/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift b/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift
+index c9efd4c..1507524 100644
+--- a/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift
++++ b/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift
+@@ -77,3 +77,33 @@ extension UploadFailureTests {
+         #expect(legacy == nil)
+     }
+ }
++
++extension UploadFailureTests {
++    @Test func knownSubmissionConflicts() {
++        let cases = [
++            ("STATE_CHANGED", "Upload state changed. Retry with a fresh upload."),
++            ("LANDMARK_GONE", "Landmark no longer exists. Upload completion is blocked."),
++            ("OWNER_CHANGED", "Landmark ownership changed. Upload completion is blocked."),
++            ("LEGACY_UPLOAD", "This upload predates the deletion safeguards. Start a fresh upload."),
++            ("NO_BINDING", "Submission has no landmark binding. Start a fresh upload."),
++            ("ID_MISMATCH", "landmarkId does not match upload initialization."),
++            ("BUCKET_CHANGED", "Submission bucket changed. Start a fresh upload."),
++        ]
++        for (tag, message) in cases {
++            for body in ["{\"error\":\"\(message)\"}", "{\"errorCode\":\"\(tag)\"}"] {
++                let failure = LookSeeFailure.http(409, body, "Confirm", "UPL-SAVE")
++                #expect(failure.code == "UPL-SAVE-409-" + tag)
++                #expect(!failure.blocked)
++                #expect(LookSeeFailure.http(409, body, "Send", "UPL-SEND").code == "UPL-SEND-409-HTTP")
++            }
++        }
++    }
++
++    @Test func lambdaRequestIDIsValidated() {
++        let id = UUID().uuidString
++        let valid = LookSeeFailure.http(409, "{\"requestId\":\"\(id)\"}", "Confirm", "UPL-SAVE")
++        #expect(valid.requestID == id)
++        let bad = LookSeeFailure.http(409, #"{"requestId":"PRIVATE_TEST_MARKER"}"#, "Confirm", "UPL-SAVE")
++        #expect(!bad.report.contains("PRIVATE_TEST_MARKER"))
++    }
++}
+diff --git a/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift b/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift
+index d3480fd..41c2923 100644
+--- a/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift
++++ b/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift
+@@ -5,6 +5,13 @@ import Foundation
+ struct LookSeeErrorSimulator: View {
+     private enum Scenario: String, CaseIterable {
+         case conflict = "409 · Unknown conflict"
++        case conflict0 = "409 · Upload state changed"
++        case conflict1 = "409 · Landmark removed"
++        case conflict2 = "409 · Owner changed"
++        case conflict3 = "409 · Older upload"
++        case conflict4 = "409 · Missing landmark link"
++        case conflict5 = "409 · Landmark mismatch"
++        case conflict6 = "409 · Storage changed"
+         case duplicate = "409 · Duplicate submission"
+         case deletion = "409 · Deletion requested"
+         case invalid = "400 · Invalid request"
+@@ -38,6 +45,13 @@ struct LookSeeErrorSimulator: View {
+             }
+             switch self {
+             case .conflict: return http(409, #"{"error":"PRIVATE_TEST_MARKER"}"#)
++            case .conflict0: return http(409, #"{"error":"Upload state changed. Retry with a fresh upload."}"#, at: "Confirm landmark media", code: "UPL-SAVE")
++            case .conflict1: return http(409, #"{"error":"Landmark no longer exists. Upload completion is blocked."}"#, at: "Confirm landmark media", code: "UPL-SAVE")
++            case .conflict2: return http(409, #"{"error":"Landmark ownership changed. Upload completion is blocked."}"#, at: "Confirm landmark media", code: "UPL-SAVE")
++            case .conflict3: return http(409, #"{"error":"This upload predates the deletion safeguards. Start a fresh upload."}"#, at: "Confirm landmark media", code: "UPL-SAVE")
++            case .conflict4: return http(409, #"{"error":"Submission has no landmark binding. Start a fresh upload."}"#, at: "Confirm landmark media", code: "UPL-SAVE")
++            case .conflict5: return http(409, #"{"error":"landmarkId does not match upload initialization."}"#, at: "Confirm landmark media", code: "UPL-SAVE")
++            case .conflict6: return http(409, #"{"error":"Submission bucket changed. Start a fresh upload."}"#, at: "Confirm landmark media", code: "UPL-SAVE")
+             case .duplicate: return http(409, #"{"code":"DUPLICATE_SUBMISSION"}"#)
+             case .deletion: return http(409, #"{"error":"Landmark deletion has been requested. Uploads are blocked."}"#)
+             case .invalid: return http(400)
+@@ -59,7 +73,7 @@ struct LookSeeErrorSimulator: View {
+             }
+         }
+ 
+-        var fixedStage: Bool { self == .storage || self == .reference || self == .model }
++        var fixedStage: Bool { rawValue.hasPrefix("409 · ") && self != .conflict && self != .duplicate && self != .deletion || self == .storage || self == .reference || self == .model }
+     }
+ 
+     private struct Sample {
+diff --git a/ios/LookSeeProto/Models/LookSeeFailure.swift b/ios/LookSeeProto/Models/LookSeeFailure.swift
+index 33993fc..a770202 100644
+--- a/ios/LookSeeProto/Models/LookSeeFailure.swift
++++ b/ios/LookSeeProto/Models/LookSeeFailure.swift
+@@ -29,6 +29,29 @@ nonisolated struct LookSeeFailure: LocalizedError, Sendable {
+         return lines.joined(separator: "\n")
+     }
+ 
++    private static func submissionConflict(_ values: [String]) -> (tag: String, reason: String)? {
++        for value in values {
++            switch value {
++            case "STATE_CHANGED", "Upload state changed. Retry with a fresh upload.":
++                return ("STATE_CHANGED", "The upload changed while LookSee was saving it. Refresh your landmarks and check upload history before starting a new upload.")
++            case "LANDMARK_GONE", "Landmark no longer exists. Upload completion is blocked.":
++                return ("LANDMARK_GONE", "This landmark no longer exists. Refresh My Landmarks and choose an available landmark.")
++            case "OWNER_CHANGED", "Landmark ownership changed. Upload completion is blocked.":
++                return ("OWNER_CHANGED", "The landmark changed owners. Check who manages it before sending more media.")
++            case "LEGACY_UPLOAD", "This upload predates the deletion safeguards. Start a fresh upload.":
++                return ("LEGACY_UPLOAD", "This upload started under an older version of LookSee. Keep your original media and start a new upload.")
++            case "NO_BINDING", "Submission has no landmark binding. Start a fresh upload.":
++                return ("NO_BINDING", "This upload has no linked landmark. Keep your media and start a new upload for the intended landmark.")
++            case "ID_MISMATCH", "landmarkId does not match upload initialization.":
++                return ("ID_MISMATCH", "The selected landmark differs from the one this upload started with. Check the landmark before starting again.")
++            case "BUCKET_CHANGED", "Submission bucket changed. Start a fresh upload.":
++                return ("BUCKET_CHANGED", "The storage destination changed. Keep the original media and start a new upload.")
++            default: continue
++            }
++        }
++        return nil
++    }
++
+     static func http(_ status: Int, _ body: String, _ step: String, _ prefix: String,
+                      response: HTTPURLResponse? = nil) -> Self {
+         let json = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any]
+@@ -46,6 +69,10 @@ nonisolated struct LookSeeFailure: LocalizedError, Sendable {
+         } else if status == 409 && values.contains(where: { ["DUPLICATE_SUBMISSION", "Submission already exists", "Submission already exists."].contains($0) }) {
+             reason = "This submission already exists. Check upload history before sending it again."
+             tag = "DUPLICATE"
++        } else if status == 409, prefix == "UPL-INIT" || prefix == "UPL-SAVE",
++                  let match = submissionConflict(values) {
++            reason = match.reason
++            tag = match.tag
+         } else if status == 403 && ["Key ID mismatch", "Device not registered", "signature missing", "Unrecognized device", "Invalid hardware counter", "Replay attack detected"].contains(where: { body.contains($0) }) {
+             reason = "Device verification failed. Reopen LookSee and try again."
+             tag = "DEVICE"
+@@ -71,7 +98,9 @@ nonisolated struct LookSeeFailure: LocalizedError, Sendable {
+             default: reason = "The service couldn’t complete this request. Try again later."
+             }
+         }
+-        let reference = ["x-amzn-requestid", "x-amz-request-id", "x-request-id"]
++        // Prefer the Lambda invocation ID for CloudWatch, when available.
++        let invocation = (json?["requestId"] as? String).flatMap { UUID(uuidString: $0)?.uuidString }
++        let reference = invocation ?? ["x-amzn-requestid", "x-amz-request-id", "x-request-id"]
+             .compactMap { response?.value(forHTTPHeaderField: $0) }
+             .first { UUID(uuidString: $0) != nil || $0.range(of: "^[A-Z0-9]{16}$", options: .regularExpression) != nil }
+         let hint = finish && status != 409 ? " Check upload history before resending." : ""

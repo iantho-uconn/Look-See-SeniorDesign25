@@ -130,17 +130,16 @@ class BusinessAnalyticsViewModel: ObservableObject {
                     self.data = decoded.analytics
                     self.isLoading = false
                 } catch {
-                    let rawString = String(data: data, encoding: .utf8) ?? "Unreadable data"
-                    self.errorMessage = "AWS sent back: \(rawString)"
+                    self.errorMessage = "LookSee couldn’t read the analytics data. Refresh and report this build if it continues. [STATS-DECODE]"
                     self.isLoading = false
                 }
             } else {
                 let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-                self.errorMessage = "Failed to load data. Status Code: \(statusCode)"
+                self.errorMessage = LookSeeFailure.http(statusCode, "", "Load analytics", "STATS", response: response as? HTTPURLResponse).localizedDescription
                 self.isLoading = false
             }
         } catch {
-            self.errorMessage = error.localizedDescription
+            self.errorMessage = LookSeeFailure.local(error, "Load analytics", "STATS").localizedDescription
             self.isLoading = false
         }
     }

@@ -175,14 +175,14 @@ struct BusinessSetup: View {
             if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode != 200 {
                 DispatchQueue.main.async {
                     self.isProcessing = false
-                    self.paymentStatusMessage = "Backend Error (\(httpResponse.statusCode)): \(rawString)"
+                    self.paymentStatusMessage = LookSeeFailure.http(httpResponse.statusCode, rawString, "Set up subscription", "BILL-PLAN", response: httpResponse).localizedDescription
                 }
                 return
             }
             
             if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                if let errorMsg = json["error"] as? String {
-                    DispatchQueue.main.async { self.isProcessing = false; self.paymentStatusMessage = "Stripe Error: \(errorMsg)" }
+                if json["error"] is String {
+                    DispatchQueue.main.async { self.isProcessing = false; self.paymentStatusMessage = "Checkout setup was declined. Check your subscription status before retrying. [BILL-PLAN-DECLINED]" }
                     return
                 }
                 
@@ -194,7 +194,7 @@ struct BusinessSetup: View {
                     guard let customerId = json["customer"] as? String,
                           let ephemeralKeySecret = json["ephemeralKey"] as? String,
                           let publishableKey = json["publishableKey"] as? String else {
-                        isProcessing = false; paymentStatusMessage = "Missing API keys from server."; return
+                        isProcessing = false; paymentStatusMessage = "Checkout setup was incomplete. Reopen checkout. [BILL-PLAN-DATA]"; return
                     }
                     
                     STPAPIClient.shared.publishableKey = publishableKey
@@ -210,20 +210,13 @@ struct BusinessSetup: View {
                     }
                 } else {
                     isProcessing = false
-                    if let data = rawString.data(using: .utf8),
-                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       let cleanMsg = (json["error"] as? String ?? json["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !cleanMsg.isEmpty {
-                        paymentStatusMessage = cleanMsg
-                    } else {
-                        paymentStatusMessage = "Server error: \(rawString)"
-                    }
+                    paymentStatusMessage = "Checkout couldn’t start. Refresh your subscription status. [BILL-PLAN-SETUP]"
                 }
             } else {
                 isProcessing = false
-                paymentStatusMessage = "Could not parse server response."
+                paymentStatusMessage = "LookSee couldn’t read the checkout response. [BILL-PLAN-RESPONSE]"
             }
-        } catch { isProcessing = false; paymentStatusMessage = "Network error: \(error.localizedDescription)" }
+        } catch { isProcessing = false; paymentStatusMessage = LookSeeFailure.local(error, "Set up subscription", "BILL-PLAN").localizedDescription }
     }
     
     private func onPaymentCompletion(result: PaymentSheetResult) {

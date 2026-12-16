@@ -441,6 +441,11 @@ struct BusinessLandmarksView: View {
                 selectionSummaryCard
             }
 
+            if let error = viewModel.errorMessage {
+                Text("Couldn’t refresh landmarks. " + error)
+                    .font(.footnote).foregroundStyle(.red).padding(.horizontal, 20)
+                    .textSelection(.enabled)
+            }
             activeLandmarksListContent
         }
     }
@@ -449,6 +454,8 @@ struct BusinessLandmarksView: View {
     private var activeLandmarksListContent: some View {
         if viewModel.isLoading && viewModel.landmarks.isEmpty {
             loadingView
+        } else if viewModel.landmarks.isEmpty && viewModel.errorMessage != nil {
+            EmptyView()
         } else if viewModel.landmarks.isEmpty {
             Text("No active business landmarks.")
                 .font(.system(size: 15, weight: .medium))
@@ -816,40 +823,46 @@ struct BusinessLandmarksView: View {
     @ViewBuilder
     private func pendingRow(for item: ArchivedMedia) -> some View {
         let isUploading = uploadManager.currentlyUploadingId == item.id
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            if !isUploading && item.deletionBlocked != true { draftToEdit = item }
-        } label: {
-            HStack(spacing: 16) {
-                ZStack {
-                    Color(uiColor: .tertiarySystemFill)
-                    Image(systemName: item.isVideo ? "video.fill" : "photo.fill").font(.system(size: 18)).foregroundColor(.primary)
-                }.frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    if !isUploading && item.deletionBlocked != true { draftToEdit = item }
+                } label: {
+                    HStack(spacing: 16) {
+                        ZStack {
+                            Color(uiColor: .tertiarySystemFill)
+                            Image(systemName: item.isVideo ? "video.fill" : "photo.fill").font(.system(size: 18)).foregroundColor(.primary)
+                        }.frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title).font(.system(size: 16, weight: .bold, design: .rounded)).foregroundColor(.primary)
-                    if isUploading {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Uploading...").font(.system(size: 12, weight: .bold, design: .rounded)).foregroundColor(primaryColor)
-                            ProgressView(value: uploadManager.currentUploadProgress).progressViewStyle(.linear).tint(primaryColor)
+                            Text(item.title).font(.system(size: 16, weight: .bold, design: .rounded)).foregroundColor(.primary)
+                            if isUploading {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Uploading...").font(.system(size: 12, weight: .bold, design: .rounded)).foregroundColor(primaryColor)
+                                    ProgressView(value: uploadManager.currentUploadProgress).progressViewStyle(.linear).tint(primaryColor)
+                                }
+                            } else if let message = item.lastUploadError {
+                                Label(item.deletionBlocked == true ? "Upload blocked" : "Upload failed", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                                    .foregroundColor(.red)
+                                Text(item.uploadReport == nil && message.hasPrefix("Upload conflict.") ? "The server reported a conflict (409). Check upload history before retrying. Keep your original media." : message)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "clock.fill").font(.system(size: 10))
+                                    Text("Queued").font(.system(size: 12, weight: .bold, design: .rounded))
+                                }
+                                .foregroundColor(.orange)
+                            }
                         }
-                    } else if let message = item.lastUploadError {
-                        Label(item.deletionBlocked == true ? "Upload blocked" : "Upload failed", systemImage: "exclamationmark.triangle.fill")
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
-                            .foregroundColor(.red)
-                        Text(message)
-                            .font(.system(size: 12))
-                            .foregroundColor(.secondary)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        HStack(spacing: 4) {
-                            Image(systemName: "clock.fill").font(.system(size: 10))
-                            Text("Queued").font(.system(size: 12, weight: .bold, design: .rounded))
-                        }
-                        .foregroundColor(.orange)
                     }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 Spacer()
                 if !isUploading {
                     Button {
@@ -860,8 +873,11 @@ struct BusinessLandmarksView: View {
                     }
                 }
             }
-            .padding(.horizontal, 20).padding(.vertical, 12)
+            if !isUploading, item.lastUploadError != nil, let report = item.uploadReport {
+                UploadFailureDetails(report: report).padding(.top, 6)
+            }
         }
+        .padding(.horizontal, 20).padding(.vertical, 12)
     }
 
     private var selectionSummaryCard: some View {

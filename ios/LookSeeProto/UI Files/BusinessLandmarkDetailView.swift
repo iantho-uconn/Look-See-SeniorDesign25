@@ -159,6 +159,9 @@ struct BusinessLandmarkDetailView: View {
     }
 
     private func sanitizedErrorMessage(_ error: Error) -> String? {
+        if error is URLError || error is DecodingError {
+            return LookSeeFailure.local(error, "Landmark request", "LANDMARK").localizedDescription
+        }
         let raw = error.localizedDescription
         if raw.localizedCaseInsensitiveContains("<!DOCTYPE HTML") ||
            raw.localizedCaseInsensitiveContains("<HTML>") ||
@@ -1555,7 +1558,7 @@ struct BusinessLandmarkDetailView: View {
             if let uploadErrorMessage {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
-                    Text(uploadErrorMessage).font(.system(size: 13, weight: .bold)).foregroundColor(.orange)
+                    Text(uploadErrorMessage).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).font(.system(size: 13, weight: .bold)).foregroundColor(.orange)
                 }.padding(.top, 8)
             }
         }
@@ -2206,6 +2209,7 @@ struct BusinessLandmarkDetailView: View {
     }
 
     private func isDeletionBlockedUpload(_ error: Error) -> Bool {
+        if let failure = error as? LookSeeFailure { return failure.blocked }
         guard let serviceError = error as? BusinessLandmarkServiceError,
               case let .badStatus(statusCode, body) = serviceError,
               statusCode == 409,
@@ -2269,6 +2273,7 @@ struct BusinessLandmarkDetailView: View {
         }
 
         var completedCount = 0
+        var failures: [String] = []
         var failedCount = 0
         var overLimitVideoCount = 0
         var deletionBlocked = false
@@ -2307,8 +2312,12 @@ struct BusinessLandmarkDetailView: View {
                 if case .videoExceedsMaximumDuration = error {
                     overLimitVideoCount += 1
                 }
+                failures.append("Item \(index + 1) — \(error.localizedDescription)")
             } catch {
                 failedCount += 1
+                let description = (error as? BusinessLandmarkServiceError)?.localizedDescription
+                    ?? LookSeeFailure.local(error, "Upload media", "GALLERY").localizedDescription
+                failures.append("Item \(index + 1) — \(description)")
                 print("[BusinessMediaUpload] Failed:", String(reflecting: error))
                 print("[BusinessMediaUpload] Details:", error.localizedDescription)
                 if isDeletionBlockedUpload(error) {
@@ -2333,27 +2342,11 @@ struct BusinessLandmarkDetailView: View {
                 switch datasetRole { case .positive: selectedPositiveMediaItems.removeAll(); case .hardNegative: selectedNegativeMediaItems.removeAll() }
             } else {
                 uploadStatusMessage = completedCount > 0 ? "\(completedCount) item\(completedCount == 1 ? "" : "s") uploaded successfully." : nil
-                let otherFailureCount = failedCount - overLimitVideoCount - (deletionBlocked ? 1 : 0)
-                var errorMessages: [String] = []
-
-                if deletionBlocked {
-                    errorMessages.append(deletionBlockedUploadMessage)
+                let unattempted = items.count - completedCount - failedCount
+                if deletionBlocked && unattempted > 0 {
+                    failures.append("Remaining items skipped because deletion was requested (\(unattempted)).")
                 }
-
-                if overLimitVideoCount > 0 {
-                    let maxLimit = Int(datasetRole == .positive ? maxPositiveVideoDuration : maxNegativeVideoDuration)
-                    errorMessages.append(
-                        "\(overLimitVideoCount) video\(overLimitVideoCount == 1 ? " was" : "s were") not uploaded. Gallery videos must be \(maxLimit) seconds or shorter."
-                    )
-                }
-
-                if otherFailureCount > 0 {
-                    errorMessages.append(
-                        "\(otherFailureCount) other item\(otherFailureCount == 1 ? "" : "s") failed to upload. Please try again."
-                    )
-                }
-
-                uploadErrorMessage = errorMessages.joined(separator: " ")
+                uploadErrorMessage = failures.joined(separator: "\n\n")
 
                 if completedCount > 0 || overLimitVideoCount > 0 {
                     switch datasetRole {

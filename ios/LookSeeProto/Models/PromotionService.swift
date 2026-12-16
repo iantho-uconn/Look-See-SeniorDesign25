@@ -98,13 +98,17 @@ final class PromotionService: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: req)
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode) else {
-                errorMessage = "Failed to load promotions."
+                if let http = response as? HTTPURLResponse {
+                    errorMessage = LookSeeFailure.http(http.statusCode, "", "Load promotions", "PROMO-LOAD", response: http).localizedDescription
+                } else {
+                    errorMessage = "Unexpected response. Try again. [PROMO-LOAD-RESPONSE]"
+                }
                 return
             }
             let decoded = try JSONDecoder().decode(PromotionListResponse.self, from: data)
             promotions = decoded.items
         } catch {
-            errorMessage = "Failed to load promotions: \(error.localizedDescription)"
+            errorMessage = LookSeeFailure.local(error, "Load promotions", "PROMO-LOAD").localizedDescription
         }
     }
     // Add this inside the PromotionService class
@@ -187,7 +191,7 @@ final class PromotionService: ObservableObject {
             )
             promotions.append(created)
         } catch {
-            errorMessage = "Failed to create promotion: \(error.localizedDescription)"
+            errorMessage = LookSeeFailure.local(error, "Create promotion", "PROMO-CREATE").localizedDescription
         }
     }
 
@@ -230,7 +234,11 @@ final class PromotionService: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: req)
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode) else {
-                errorMessage = "Failed to update promotion."
+                if let http = response as? HTTPURLResponse {
+                    errorMessage = LookSeeFailure.http(http.statusCode, "", "Update promotion", "PROMO-UPDATE", response: http).localizedDescription
+                } else {
+                    errorMessage = "Unexpected response. Try again. [PROMO-UPDATE-RESPONSE]"
+                }
                 return
             }
             let updated = try JSONDecoder().decode(PromotionPayload.self, from: data)
@@ -238,7 +246,7 @@ final class PromotionService: ObservableObject {
                 promotions[index] = updated
             }
         } catch {
-            errorMessage = "Failed to update promotion: \(error.localizedDescription)"
+            errorMessage = LookSeeFailure.local(error, "Update promotion", "PROMO-UPDATE").localizedDescription
         }
     }
 
@@ -267,12 +275,16 @@ final class PromotionService: ObservableObject {
             let (_, response) = try await URLSession.shared.data(for: req)
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode) else {
-                errorMessage = "Failed to delete promotion."
+                if let http = response as? HTTPURLResponse {
+                    errorMessage = LookSeeFailure.http(http.statusCode, "", "Delete promotion", "PROMO-DELETE", response: http).localizedDescription
+                } else {
+                    errorMessage = "Unexpected response. Try again. [PROMO-DELETE-RESPONSE]"
+                }
                 return
             }
             promotions.removeAll { $0.id == promotionId }
         } catch {
-            errorMessage = "Failed to delete promotion: \(error.localizedDescription)"
+            errorMessage = LookSeeFailure.local(error, "Delete promotion", "PROMO-DELETE").localizedDescription
         }
     }
 
@@ -296,7 +308,8 @@ final class PromotionService: ObservableObject {
         guard let http = response as? HTTPURLResponse,
               (200...299).contains(http.statusCode) else {
             let body = String(data: data, encoding: .utf8) ?? ""
-            throw ServiceError.badStatus(body)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            throw LookSeeFailure.http(http.statusCode, body, "Create promotion", "PROMO-CREATE", response: http)
         }
         return try JSONDecoder().decode(responseType, from: data)
     }
@@ -306,12 +319,4 @@ final class PromotionService: ObservableObject {
 
 private struct PromotionListResponse: Decodable {
     let items: [PromotionPayload]
-}
-
-private enum ServiceError: LocalizedError {
-    case badStatus(String)
-    var errorDescription: String? {
-        if case .badStatus(let msg) = self { return msg }
-        return nil
-    }
 }

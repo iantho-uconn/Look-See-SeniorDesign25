@@ -29,6 +29,7 @@ struct ArchivedMedia: Identifiable, Codable {
     var isTier2: Bool?
 
     // Optional fields preserve decoding of existing saved queue entries.
+    var uploadReport: String? = nil
     var lastUploadError: String? = nil
     var deletionBlocked: Bool? = nil
     var queueLandmarkId: String? = nil

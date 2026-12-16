@@ -84,7 +84,8 @@ final class BusinessLandmarksViewModel: ObservableObject {
             saveToCache(sorted)
             VariableContainer.shared.reconcileProcessingNewData(with: sorted)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = (error as? BusinessLandmarkServiceError)?.localizedDescription
+                ?? LookSeeFailure.local(error, "Load landmarks", "LIST").localizedDescription
             print("⚠️ API fetch failed: \(error.localizedDescription)")
         }
 

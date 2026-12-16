@@ -58,6 +58,7 @@ struct Tier2LandmarkRecord: View {
     }
     private var areNegativePhotosLocked: Bool { uploadService.isUploading || hardNegativeUploadService.isUploading }
 
+    @State private var uploadFailure: LookSeeFailure?
     var body: some View {
         ZStack {
             Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
@@ -121,7 +122,14 @@ struct Tier2LandmarkRecord: View {
                 if !hardNegativeUploadService.isUploading { hardNegativeUploadService.reset() }
             })
         }
-        .alert("Invalid Video Length", isPresented: $showVideoDurationAlert) { Button("OK", role: .cancel) { } } message: { Text(videoDurationAlertMessage) }
+        .alert("Upload failed", isPresented: Binding(
+                get: { uploadFailure != nil },
+                set: { if !$0 { uploadFailure = nil } }
+            ), presenting: uploadFailure) { failure in
+                Button("Copy error details") { UIPasteboard.general.string = failure.report }
+                Button("OK", role: .cancel) {}
+            } message: { failure in Text(failure.localizedDescription) }
+            .alert("Invalid Video Length", isPresented: $showVideoDurationAlert) { Button("OK", role: .cancel) { } } message: { Text(videoDurationAlertMessage) }
         .alert("Discard this upload?", isPresented: $showDiscardAlert) {
             Button("Discard", role: .destructive) { clearScreen() }
             Button("Cancel", role: .cancel) { }
@@ -666,7 +674,13 @@ struct Tier2LandmarkRecord: View {
                 _ = try await uploadService.upload(idToken: idToken, label: selectedLandmark.label, landmarkId: selectedLandmark.landmarkId, landmarkLabel: selectedLandmark.label, shortDescription: selectedLandmark.shortDescription, userDescription: nil, latitude: extractedLatitude ?? locationManager.latitude, longitude: extractedLongitude ?? locationManager.longitude, horizontalAccuracy: locationManager.horizontalAccuracy, altitude: locationManager.altitude, verticalAccuracy: locationManager.verticalAccuracy, videoURLs: [url], image: nil)
                 if let negativeVideo = capturedNegativeVideo { _ = try await hardNegativeUploadService.upload(landmarkId: selectedLandmark.landmarkId, idToken: idToken, video: negativeVideo) }
                 clearScreen(); statusText = "Media uploaded successfully."
-            } catch { print("Tier-2 upload failed:", error.localizedDescription) }
+            } catch {
+                var failure = LookSeeFailure.local(error, "Landmark upload", "TIER2")
+                if failure.code.hasPrefix("NEG-") {
+                    failure = LookSeeFailure(step: "Main upload succeeded. " + failure.step, reason: failure.reason, code: failure.code, requestID: failure.requestID)
+                }
+                uploadFailure = failure
+            }
         }
     }
 

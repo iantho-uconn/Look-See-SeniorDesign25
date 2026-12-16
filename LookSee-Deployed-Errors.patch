@@ -1,0 +1,174 @@
+diff --git a/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift b/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift
+index 1507524..946a0b9 100644
+--- a/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift
++++ b/ios/LookSeeProto/LookSeeProtoTests/UploadFailureTests.swift
+@@ -107,3 +107,37 @@ extension UploadFailureTests {
+         #expect(!bad.report.contains("PRIVATE_TEST_MARKER"))
+     }
+ }
++
++extension UploadFailureTests {
++    @Test func deployedUploadResponses() {
++        let fixtures: [(Int, String, String, String)] = [
++            (409, #"{"error": "This landmark is rejected or under manual review. Please resolve or appeal it before uploading new media."}"#, "UPL-INIT", "MODERATION"),
++            (409, #"{"error": "This landmark is rejected or under manual review. Upload completion is blocked."}"#, "UPL-SAVE", "MODERATION"),
++            (409, #"{"error": "Upload receipt needs review."}"#, "UPL-SAVE", "RECEIPT_REVIEW"),
++            (409, #"{"error": "Upload processing state needs review. Completion was not changed."}"#, "UPL-SAVE", "PROCESSING_REVIEW"),
++            (409, #"{"error": "Upload binding needs review."}"#, "UPL-SAVE", "BINDING_REVIEW"),
++            (409, #"{"error": "Submission media type requires review"}"#, "UPL-SAVE", "MEDIA_REVIEW"),
++            (409, #"{"error": "Upload authorization snapshot is required."}"#, "NEG-INIT", "AUTH_SNAPSHOT"),
++            (409, #"{"error": "Upload changed. Refresh before retrying."}"#, "NEG-SAVE", "REFERENCE_CHANGED"),
++            (403, #"{"error": "ERR_SUBSCRIPTION_EXPIRED"}"#, "UPL-INIT", "SUBSCRIPTION"),
++            (400, #"{"error": "Uploaded S3 object is empty."}"#, "UPL-SAVE", "EMPTY_FILE"),
++            (400, #"{"error": "Uploaded S3 object was not found"}"#, "UPL-SAVE", "FILE_MISSING"),
++            (404, #"{"error": "Submission not found. Start a fresh upload."}"#, "UPL-SAVE", "SUBMISSION_MISSING"),
++            (403, #"{"error": "Forbidden: Device verification failed."}"#, "UPL-INIT", "DEVICE"),
++        ]
++        for (status, body, prefix, tag) in fixtures {
++            let failure = LookSeeFailure.http(status, body, "Upload", prefix)
++            #expect(failure.code == "\(prefix)-\(status)-\(tag)")
++            #expect(!failure.blocked)
++            #expect(!failure.report.contains(body))
++        }
++    }
++
++    @Test func reviewReasonIsScopedToUploads() {
++        let body = #"{"error":"Upload receipt needs review."}"#
++        for prefix in ["UPL-SEND", "LANDMARK", "MODEL-FILE"] {
++            let failure = LookSeeFailure.http(409, body, "Check", prefix)
++            #expect(failure.code == "\(prefix)-409-HTTP")
++        }
++    }
++}
+diff --git a/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift b/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift
+index 41c2923..ad8c17b 100644
+--- a/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift
++++ b/ios/LookSeeProto/Models/LookSeeErrorSimulator.swift
+@@ -12,6 +12,19 @@ struct LookSeeErrorSimulator: View {
+         case conflict4 = "409 · Missing landmark link"
+         case conflict5 = "409 · Landmark mismatch"
+         case conflict6 = "409 · Storage changed"
++        case sample781 = "409 · Landmark review"
++        case sample1013 = "409 · Review at confirmation"
++        case sample1023 = "409 · Receipt review"
++        case sample1030 = "409 · Processing review"
++        case sample1193 = "409 · Landmark link review"
++        case sample435 = "409 · Media type review"
++        case sample201 = "409 · Reference authorization"
++        case sample152 = "409 · Reference changed"
++        case sample763 = "403 · Expired subscription"
++        case sample1040 = "400 · Empty file"
++        case sample1043 = "400 · File missing"
++        case sample994 = "404 · Submission missing"
++        case sample725 = "403 · Device check failed"
+         case duplicate = "409 · Duplicate submission"
+         case deletion = "409 · Deletion requested"
+         case invalid = "400 · Invalid request"
+@@ -52,6 +65,19 @@ struct LookSeeErrorSimulator: View {
+             case .conflict4: return http(409, #"{"error":"Submission has no landmark binding. Start a fresh upload."}"#, at: "Confirm landmark media", code: "UPL-SAVE")
+             case .conflict5: return http(409, #"{"error":"landmarkId does not match upload initialization."}"#, at: "Confirm landmark media", code: "UPL-SAVE")
+             case .conflict6: return http(409, #"{"error":"Submission bucket changed. Start a fresh upload."}"#, at: "Confirm landmark media", code: "UPL-SAVE")
++            case .sample781: return http(409, #"{"error": "This landmark is rejected or under manual review. Please resolve or appeal it before uploading new media."}"#, at: "Start upload", code: "UPL-INIT")
++            case .sample1013: return http(409, #"{"error": "This landmark is rejected or under manual review. Upload completion is blocked."}"#, at: "Confirm upload", code: "UPL-SAVE")
++            case .sample1023: return http(409, #"{"error": "Upload receipt needs review."}"#, at: "Confirm upload", code: "UPL-SAVE")
++            case .sample1030: return http(409, #"{"error": "Upload processing state needs review. Completion was not changed."}"#, at: "Confirm upload", code: "UPL-SAVE")
++            case .sample1193: return http(409, #"{"error": "Upload binding needs review."}"#, at: "Confirm upload", code: "UPL-SAVE")
++            case .sample435: return http(409, #"{"error": "Submission media type requires review"}"#, at: "Confirm upload", code: "UPL-SAVE")
++            case .sample201: return http(409, #"{"error": "Upload authorization snapshot is required."}"#, at: "Start reference video", code: "NEG-INIT")
++            case .sample152: return http(409, #"{"error": "Upload changed. Refresh before retrying."}"#, at: "Confirm reference video", code: "NEG-SAVE")
++            case .sample763: return http(403, #"{"error": "ERR_SUBSCRIPTION_EXPIRED"}"#, at: "Start upload", code: "UPL-INIT")
++            case .sample1040: return http(400, #"{"error": "Uploaded S3 object is empty."}"#, at: "Confirm upload", code: "UPL-SAVE")
++            case .sample1043: return http(400, #"{"error": "Uploaded S3 object was not found"}"#, at: "Confirm upload", code: "UPL-SAVE")
++            case .sample994: return http(404, #"{"error": "Submission not found. Start a fresh upload."}"#, at: "Confirm upload", code: "UPL-SAVE")
++            case .sample725: return http(403, #"{"error": "Forbidden: Device verification failed."}"#, at: "Start upload", code: "UPL-INIT")
+             case .duplicate: return http(409, #"{"code":"DUPLICATE_SUBMISSION"}"#)
+             case .deletion: return http(409, #"{"error":"Landmark deletion has been requested. Uploads are blocked."}"#)
+             case .invalid: return http(400)
+@@ -73,7 +99,14 @@ struct LookSeeErrorSimulator: View {
+             }
+         }
+ 
+-        var fixedStage: Bool { rawValue.hasPrefix("409 · ") && self != .conflict && self != .duplicate && self != .deletion || self == .storage || self == .reference || self == .model }
++        var fixedStage: Bool {
++            switch self {
++            case .conflict, .duplicate, .deletion, .invalid, .auth, .denied, .device,
++                 .missing, .size, .format, .limit, .server, .unavailable, .timeout, .offline, .dropped:
++                return false
++            default: return true
++            }
++        }
+     }
+ 
+     private struct Sample {
+@@ -84,7 +117,7 @@ struct LookSeeErrorSimulator: View {
+ 
+         init(_ choice: Scenario, confirm: Bool) {
+             let value = choice.makeFailure(confirm: confirm)
+-            let note = choice == .reference ? "Main upload succeeded. Reference video failed. " : ""
++            let note = value.code.hasPrefix("NEG-") ? "Main upload succeeded. Reference video failed. " : ""
+             failure = value
+             context = note
+             model = choice == .model
+diff --git a/ios/LookSeeProto/Models/LookSeeFailure.swift b/ios/LookSeeProto/Models/LookSeeFailure.swift
+index a770202..f46e23a 100644
+--- a/ios/LookSeeProto/Models/LookSeeFailure.swift
++++ b/ios/LookSeeProto/Models/LookSeeFailure.swift
+@@ -52,6 +52,39 @@ nonisolated struct LookSeeFailure: LocalizedError, Sendable {
+         return nil
+     }
+ 
++    private static func uploadReason(_ status: Int, _ values: [String]) -> (tag: String, reason: String)? {
++        for value in values {
++            switch (status, value) {
++            case (409, "MODERATION"), (409, "This landmark is rejected or under manual review. Please resolve or appeal it before uploading new media."), (409, "This landmark is rejected or under manual review. Upload completion is blocked."):
++                return ("MODERATION", "This landmark was rejected or is under review. Open My Landmarks to check its status and appeal options.")
++            case (409, "RECEIPT_REVIEW"), (409, "Upload receipt needs review."):
++                return ("RECEIPT_REVIEW", "LookSee needs to verify the upload receipt. Keep the original media and share the error details with support before retrying.")
++            case (409, "PROCESSING_REVIEW"), (409, "Upload processing state needs review. Completion was not changed."):
++                return ("PROCESSING_REVIEW", "LookSee could not confirm the processing status. The completion record is unchanged. Check upload history before retrying.")
++            case (409, "BINDING_REVIEW"), (409, "Upload binding needs review."):
++                return ("BINDING_REVIEW", "LookSee needs to verify which landmark this upload belongs to. Keep your media and send the error details to support.")
++            case (409, "MEDIA_REVIEW"), (409, "Submission media type requires review"):
++                return ("MEDIA_REVIEW", "LookSee needs to verify whether this submission is a photo or video. Keep the original and send the error details to support.")
++            case (409, "AUTH_SNAPSHOT"), (409, "Upload authorization snapshot is required."):
++                return ("AUTH_SNAPSHOT", "LookSee could not verify the saved upload permissions. Refresh your account and check your access to this landmark.")
++            case (409, "REFERENCE_CHANGED"), (409, "Upload changed. Refresh before retrying."):
++                return ("REFERENCE_CHANGED", "The reference upload changed. Refresh the landmark before retrying.")
++            case (403, "SUBSCRIPTION"), (403, "ERR_SUBSCRIPTION_EXPIRED"):
++                return ("SUBSCRIPTION", "Your subscription has expired. Check your plan in Settings before retrying.")
++            case (400, "EMPTY_FILE"), (400, "Uploaded S3 object is empty."), (400, "Uploaded S3 object is empty"):
++                return ("EMPTY_FILE", "The uploaded file was empty. Check that your original media opens before uploading again.")
++            case (400, "FILE_MISSING"), (400, "Uploaded S3 object was not found"):
++                return ("FILE_MISSING", "LookSee could not find the transferred file. Keep the original and check upload history before retrying.")
++            case (404, "SUBMISSION_MISSING"), (404, "Submission not found. Start a fresh upload."), (404, "Submission not found"):
++                return ("SUBMISSION_MISSING", "LookSee could not find this submission. Keep your media and start a new upload.")
++            case (403, "DEVICE"), (403, "Forbidden: Device verification failed."):
++                return ("DEVICE", "Device verification failed. Reopen LookSee and try again.")
++            default: continue
++            }
++        }
++        return nil
++    }
++
+     static func http(_ status: Int, _ body: String, _ step: String, _ prefix: String,
+                      response: HTTPURLResponse? = nil) -> Self {
+         let json = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any]
+@@ -73,6 +106,9 @@ nonisolated struct LookSeeFailure: LocalizedError, Sendable {
+                   let match = submissionConflict(values) {
+             reason = match.reason
+             tag = match.tag
++        } else if upload, !transfer, let match = uploadReason(status, values) {
++            reason = match.reason
++            tag = match.tag
+         } else if status == 403 && ["Key ID mismatch", "Device not registered", "signature missing", "Unrecognized device", "Invalid hardware counter", "Replay attack detected"].contains(where: { body.contains($0) }) {
+             reason = "Device verification failed. Reopen LookSee and try again."
+             tag = "DEVICE"
+@@ -103,7 +139,7 @@ nonisolated struct LookSeeFailure: LocalizedError, Sendable {
+         let reference = invocation ?? ["x-amzn-requestid", "x-amz-request-id", "x-request-id"]
+             .compactMap { response?.value(forHTTPHeaderField: $0) }
+             .first { UUID(uuidString: $0) != nil || $0.range(of: "^[A-Z0-9]{16}$", options: .regularExpression) != nil }
+-        let hint = finish && status != 409 ? " Check upload history before resending." : ""
++        let hint = finish && status != 409 && tag == "HTTP" ? " Check upload history before resending." : ""
+         // Preserve the queue's original deletion gate, including its exact error key.
+         return Self(step: step, reason: reason + hint, code: "\(prefix)-\(status)-\(tag)",
+                     requestID: reference, blocked: prefix.hasPrefix("UPL-") && !transfer && status == 409 && json?["error"] as? String == deletion)

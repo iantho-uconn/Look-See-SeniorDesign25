@@ -199,7 +199,7 @@ private enum ModelReleaseError: LocalizedError {
             return "The server returned an invalid HTTP response."
 
         case .serverError(let statusCode):
-            return "The server returned HTTP \(statusCode)."
+            return LookSeeFailure.http(statusCode, "", "Find recognition models", "MODEL-LIST").localizedDescription
 
         case .missingModelURL(let clusterID):
             return "Cluster \(clusterID) did not include a model download URL."
@@ -232,10 +232,10 @@ private enum ModelReleaseError: LocalizedError {
             return "The manifest class count \(actual) does not match the API value \(expected)."
 
         case .modelDownloadFailed(let statusCode):
-            return "The model download returned HTTP \(statusCode)."
+            return LookSeeFailure.http(statusCode, "", "Download recognition model", "MODEL-FILE").localizedDescription
 
         case .manifestDownloadFailed(let statusCode):
-            return "The landmark manifest download returned HTTP \(statusCode)."
+            return LookSeeFailure.http(statusCode, "", "Download landmark labels", "MODEL-LABELS").localizedDescription
 
         case .missingMLPackage(let clusterID):
             return "No .mlpackage was found in the downloaded ZIP for cluster \(clusterID)."
@@ -307,12 +307,12 @@ class ModelService: ObservableObject {
         } catch let error as DecodingError {
             print("❌ Decoding error: \(error)")
             state = .failed(
-                "Failed to decode response: \(error.localizedDescription)"
+                "LookSee couldn’t read the model list. Refresh and report this build if it continues. [MODEL-DECODE]"
             )
         } catch {
             print("❌ Request error: \(error)")
             state = .failed(
-                "Request failed: \(error.localizedDescription)"
+                (error as? ModelReleaseError)?.localizedDescription ?? LookSeeFailure.local(error, "Load recognition models", "MODEL").localizedDescription
             )
         }
     }

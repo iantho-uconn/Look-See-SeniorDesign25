@@ -222,10 +222,11 @@ class AutoUploadManager: ObservableObject {
                 )
                 await authVM.fetchUserUsageStats()
             } catch {
-                let failure = describeFailure(error)
-                manager.recordUploadFailure(id: media.id, message: failure.message,
-                                            deletionBlocked: failure.blocked)
-                print("[UploadQueue] Failed item=\(media.id) phase=\(phase): \(failure.diagnostic)")
+                let failure = LookSeeFailure.local(error, phase, "QUEUE")
+                let context = phase == "negative reference" ? "Main upload succeeded. Reference video failed. " : ""
+                manager.recordUploadFailure(id: media.id, message: context + failure.reason,
+                                            deletionBlocked: failure.blocked, report: context + failure.report)
+                print("[UploadQueue] Failed item=\(media.id) phase=\(phase): \(failure.code)")
             }
             currentlyUploadingId = nil
         }
