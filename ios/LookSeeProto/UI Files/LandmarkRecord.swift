@@ -945,6 +945,30 @@ struct LandmarkRecord: View {
     private func deleteAllTemporaryVideos(_ urls: [URL]) { urls.forEach { deleteTemporaryVideoIfNeeded($0) } }
 }
 
+private struct FormAVPlayerView: UIViewControllerRepresentable {
+    let player: AVPlayer
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.player = player
+        controller.showsPlaybackControls = true
+        if #available(iOS 16.0, *) { controller.allowsVideoFrameAnalysis = false }
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
+        if uiViewController.player !== player {
+            uiViewController.player = player
+        }
+    }
+
+    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: ()) {
+        let current = uiViewController.player
+        uiViewController.player = nil
+        current?.pause()
+    }
+}
+
 struct UploadFormVideoPlayer: View, Equatable {
     let url: URL
     @State private var player: AVPlayer?
@@ -953,13 +977,15 @@ struct UploadFormVideoPlayer: View, Equatable {
 
     var body: some View {
         Group {
-            if let player = player { VideoPlayer(player: player) }
+            if let player = player { FormAVPlayerView(player: player) }
             else { ZStack { Color(uiColor: .systemBackground); ProgressView().tint(.primary) } }
         }
         .onAppear {
             if player == nil {
+                let targetURL = url
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let newPlayer = AVPlayer(url: url)
+                    let item = AVPlayerItem(asset: AVURLAsset(url: targetURL))
+                    let newPlayer = AVPlayer(playerItem: item)
                     DispatchQueue.main.async { self.player = newPlayer }
                 }
             }

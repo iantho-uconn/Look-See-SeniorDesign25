@@ -472,7 +472,17 @@ final class UploadService: ObservableObject {
         hasReattested: Bool = false
     ) async throws -> InitSubmissionResponse {
         await AppAttestGlobalLock.shared.acquire()
+        var lockHeld = true
+        func releaseLockIfNeeded() async {
+            if lockHeld {
+                lockHeld = false
+                await AppAttestGlobalLock.shared.release()
+            }
+        }
 
+        let data: Data
+        let response: URLResponse
+        do {
         let freshToken = (try? await getCognitoIDToken()) ?? token
         if AppAttestService.shared.currentKeyId == nil && !hasReattested {
             await AppAttestService.shared.reauthenticateAndRegisterDevice(idToken: freshToken)
@@ -525,7 +535,7 @@ final class UploadService: ObservableObject {
             print("❌ [Upload Init] FAILED to generate hardware signature: \(error.localizedDescription)")
         }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        (data, response) = try await URLSession.shared.data(for: request)
 
         if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 403 {
             let bodyString = String(data: data, encoding: .utf8) ?? ""
@@ -538,7 +548,7 @@ final class UploadService: ObservableObject {
             if isKeyError && !hasReattested {
                 print("⚠️ [Upload Init] Key ID Mismatch / Unregistered Device. Re-attesting device...")
                 await AppAttestService.shared.reauthenticateAndRegisterDevice(idToken: freshToken)
-                await AppAttestGlobalLock.shared.release()
+                await releaseLockIfNeeded()
                 try await Task.sleep(nanoseconds: 250_000_000)
                 return try await initSubmission(
                     requestBody,
@@ -555,7 +565,7 @@ final class UploadService: ObservableObject {
                 let steps = counterFastForwardSteps[counterRetryCount]
                 print("⚠️ [Upload Init] Hardware counter behind backend (attempt \(counterRetryCount + 1)/\(counterFastForwardSteps.count)). Fast-forwarding by \(steps)...")
                 await AppAttestService.shared.fastForwardCounter(steps: steps)
-                await AppAttestGlobalLock.shared.release()
+                await releaseLockIfNeeded()
                 return try await initSubmission(
                     requestBody,
                     token: token,
@@ -565,7 +575,11 @@ final class UploadService: ObservableObject {
             }
         }
 
-        await AppAttestGlobalLock.shared.release()
+        await releaseLockIfNeeded()
+        } catch {
+            await releaseLockIfNeeded()
+            throw error
+        }
         try validateAPIResponse(response, data: data, step: "Start landmark media", code: "UPL-INIT")
 
         do {
@@ -614,55 +628,58 @@ final class UploadService: ObservableObject {
         FileManager.default.createFile(atPath: tempBodyURL.path, contents: nil)
         defer { try? FileManager.default.removeItem(at: tempBodyURL) }
 
-        let outHandle = try FileHandle(forWritingTo: tempBodyURL)
-        func writeString(_ s: String) throws {
-            if let data = s.data(using: .utf8) {
-                try outHandle.write(contentsOf: data)
-            }
-        }
-
-        do {
-            for (key, value) in presignedPost.fields {
-                try writeString("--\(boundary)\r\n")
-                try writeString("Content-Disposition: form-data; name=\"\(key)\"\r\n\r\n")
-                try writeString("\(value)\r\n")
-            }
-
-            if let videoURL = videoURL {
-                guard FileManager.default.fileExists(atPath: videoURL.path) else { throw UploadError.missingFile }
-                let filename = videoURL.lastPathComponent
-                try writeString("--\(boundary)\r\n")
-                try writeString("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n")
-                try writeString("Content-Type: \(contentType)\r\n\r\n")
-
-                let inHandle = try FileHandle(forReadingFrom: videoURL)
-                defer { try? inHandle.close() }
-                let chunkSize = 1024 * 1024
-                while true {
-                    let chunk: Data = try autoreleasepool {
-                        try inHandle.read(upToCount: chunkSize) ?? Data()
-                    }
-                    if chunk.isEmpty { break }
-                    try outHandle.write(contentsOf: chunk)
+        let fields = presignedPost.fields
+        try await Task.detached(priority: .userInitiated) {
+            let outHandle = try FileHandle(forWritingTo: tempBodyURL)
+            func writeString(_ s: String) throws {
+                if let data = s.data(using: .utf8) {
+                    try outHandle.write(contentsOf: data)
                 }
-                try writeString("\r\n")
-            } else if let image = image {
-                guard let imageData = image.jpegData(compressionQuality: 0.9) else { throw UploadError.missingImageData }
-                try writeString("--\(boundary)\r\n")
-                try writeString("Content-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\n")
-                try writeString("Content-Type: \(contentType)\r\n\r\n")
-                try outHandle.write(contentsOf: imageData)
-                try writeString("\r\n")
-            } else {
-                throw UploadError.noMediaSelected
             }
 
-            try writeString("--\(boundary)--\r\n")
-            try outHandle.close()
-        } catch {
-            try? outHandle.close()
-            throw error
-        }
+            do {
+                for (key, value) in fields {
+                    try writeString("--\(boundary)\r\n")
+                    try writeString("Content-Disposition: form-data; name=\"\(key)\"\r\n\r\n")
+                    try writeString("\(value)\r\n")
+                }
+
+                if let videoURL = videoURL {
+                    guard FileManager.default.fileExists(atPath: videoURL.path) else { throw UploadError.missingFile }
+                    let filename = videoURL.lastPathComponent
+                    try writeString("--\(boundary)\r\n")
+                    try writeString("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n")
+                    try writeString("Content-Type: \(contentType)\r\n\r\n")
+
+                    let inHandle = try FileHandle(forReadingFrom: videoURL)
+                    defer { try? inHandle.close() }
+                    let chunkSize = 1024 * 1024
+                    while true {
+                        let chunk: Data = try autoreleasepool {
+                            try inHandle.read(upToCount: chunkSize) ?? Data()
+                        }
+                        if chunk.isEmpty { break }
+                        try outHandle.write(contentsOf: chunk)
+                    }
+                    try writeString("\r\n")
+                } else if let image = image {
+                    guard let imageData = image.jpegData(compressionQuality: 0.9) else { throw UploadError.missingImageData }
+                    try writeString("--\(boundary)\r\n")
+                    try writeString("Content-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\n")
+                    try writeString("Content-Type: \(contentType)\r\n\r\n")
+                    try outHandle.write(contentsOf: imageData)
+                    try writeString("\r\n")
+                } else {
+                    throw UploadError.noMediaSelected
+                }
+
+                try writeString("--\(boundary)--\r\n")
+                try outHandle.close()
+            } catch {
+                try? outHandle.close()
+                throw error
+            }
+        }.value
 
         let delegate = S3UploadProgressDelegate { [weak self] fraction in
             Task { @MainActor [weak self] in
@@ -696,7 +713,17 @@ final class UploadService: ObservableObject {
         hasReattested: Bool = false
     ) async throws {
         await AppAttestGlobalLock.shared.acquire()
+        var lockHeld = true
+        func releaseLockIfNeeded() async {
+            if lockHeld {
+                lockHeld = false
+                await AppAttestGlobalLock.shared.release()
+            }
+        }
 
+        let data: Data
+        let response: URLResponse
+        do {
         let url = baseURL.appendingPathComponent("submissions").appendingPathComponent("complete")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -754,7 +781,7 @@ final class UploadService: ObservableObject {
             print("❌ [Upload Complete] FAILED to generate hardware signature: \(error.localizedDescription)")
         }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        (data, response) = try await URLSession.shared.data(for: request)
 
         if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 403 {
             let bodyString = String(data: data, encoding: .utf8) ?? ""
@@ -767,7 +794,7 @@ final class UploadService: ObservableObject {
             if isKeyError && !hasReattested {
                 print("⚠️ [Upload Complete] Key ID Mismatch / Unregistered Device. Re-attesting device...")
                 await AppAttestService.shared.reauthenticateAndRegisterDevice(idToken: freshToken)
-                await AppAttestGlobalLock.shared.release()
+                await releaseLockIfNeeded()
                 try await Task.sleep(nanoseconds: 250_000_000)
                 try await completeSubmission(
                     requestBody,
@@ -785,7 +812,7 @@ final class UploadService: ObservableObject {
                 let steps = counterFastForwardSteps[counterRetryCount]
                 print("⚠️ [Upload Complete] Hardware counter behind backend. Fast-forwarding by \(steps)...")
                 await AppAttestService.shared.fastForwardCounter(steps: steps)
-                await AppAttestGlobalLock.shared.release()
+                await releaseLockIfNeeded()
                 try await completeSubmission(
                     requestBody,
                     token: token,
@@ -796,7 +823,11 @@ final class UploadService: ObservableObject {
             }
         }
 
-        await AppAttestGlobalLock.shared.release()
+        await releaseLockIfNeeded()
+        } catch {
+            await releaseLockIfNeeded()
+            throw error
+        }
         try validateAPIResponse(response, data: data, step: "Confirm landmark media", code: "UPL-SAVE")
     }
 

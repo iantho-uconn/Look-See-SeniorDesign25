@@ -80,28 +80,39 @@ struct VideoPicker: UIViewControllerRepresentable {
 
             guard let url = info[.mediaURL] as? URL else { return }
 
-            let asset = AVURLAsset(url: url)
-            let durationSeconds = CMTimeGetSeconds(asset.duration)
-
-            guard durationSeconds.isFinite else {
-                onInvalidDuration("Could not read video duration.")
-                return
-            }
-
-            // No per-clip minimum anymore — clips are combined and the
-            // combined total is validated against the 15s minimum elsewhere.
-            if durationSeconds > maxDuration {
-                onInvalidDuration("Each clip must be 90 seconds or less.")
-                return
-            }
-
             // Extract original GPS location directly from the Gallery asset
             var extractedLocation: CLLocationCoordinate2D? = nil
             if let phAsset = info[.phAsset] as? PHAsset, let location = phAsset.location {
                 extractedLocation = location.coordinate
             }
 
-            onPicked(url, extractedLocation)
+            let maxDuration = self.maxDuration
+            let onPicked = self.onPicked
+            let onInvalidDuration = self.onInvalidDuration
+
+            Task {
+                let asset = AVURLAsset(url: url)
+                let durationSeconds: Double
+                do {
+                    let duration = try await asset.load(.duration)
+                    durationSeconds = CMTimeGetSeconds(duration)
+                } catch {
+                    await MainActor.run { onInvalidDuration("Could not read video duration.") }
+                    return
+                }
+
+                guard durationSeconds.isFinite else {
+                    await MainActor.run { onInvalidDuration("Could not read video duration.") }
+                    return
+                }
+
+                if durationSeconds > maxDuration {
+                    await MainActor.run { onInvalidDuration("Each clip must be 90 seconds or less.") }
+                    return
+                }
+
+                await MainActor.run { onPicked(url, extractedLocation) }
+            }
         }
     }
 }

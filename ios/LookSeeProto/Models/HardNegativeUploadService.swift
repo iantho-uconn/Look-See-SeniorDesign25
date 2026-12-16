@@ -156,7 +156,7 @@ final class HardNegativeUploadService: ObservableObject {
             print("❌ [Upload Init Negative] FAILED to generate hardware signature: \(error.localizedDescription)")
         }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performLockedDataRequest(request)
         
         // 🛡️ TWO-PATH SELF-HEALING LOGIC
         if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 403 {
@@ -215,7 +215,7 @@ final class HardNegativeUploadService: ObservableObject {
             throw UploadError.invalidURL
         }
 
-        let videoData = try Data(contentsOf: video.fileURL)
+        let videoData = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: video.fileURL) }.value
         let boundary = "Boundary-\(UUID().uuidString)"
 
         var request = URLRequest(url: url)
@@ -291,7 +291,7 @@ final class HardNegativeUploadService: ObservableObject {
             print("❌ [Upload Complete Negative] FAILED to generate hardware signature: \(error.localizedDescription)")
         }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performLockedDataRequest(request)
         
         // 🛡️ TWO-PATH SELF-HEALING LOGIC
         if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 403 {
@@ -347,6 +347,15 @@ final class HardNegativeUploadService: ObservableObject {
         guard (200...299).contains(httpResponse.statusCode) else {
             let body = String(data: data, encoding: .utf8) ?? ""
             throw LookSeeFailure.http(httpResponse.statusCode, body, step, code, response: httpResponse)
+        }
+    }
+
+    private func performLockedDataRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            return try await URLSession.shared.data(for: request)
+        } catch {
+            await AppAttestGlobalLock.shared.release()
+            throw error
         }
     }
 }

@@ -92,8 +92,8 @@ struct BusinessLandmarksView: View {
                 pendingUploadsSection
                 moderationReviewSection
                 processingNewDataSection
-                needsAttentionSection
                 preparingDataSection
+                needsAttentionSection
                 waitingForTrainingSection
                 inTrainingSection
                 optimizingSection

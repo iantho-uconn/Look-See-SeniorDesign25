@@ -324,7 +324,7 @@ struct PositiveVideoCameraView: View {
             UIApplication.shared.isIdleTimerDisabled = false
             isNavVisible = true
             isCameraWarmedUp = false
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) {
+            DispatchQueue.global(qos: .userInitiated).async {
                 self.cameraService.stop()
             }
             stopTimer()

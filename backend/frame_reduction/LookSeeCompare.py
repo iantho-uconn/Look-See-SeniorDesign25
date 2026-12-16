@@ -590,46 +590,54 @@ def _find_nearby_landmarks(landmark_id, lat, lng, radius_meters, alt=None, max_a
     return candidates
 
 
-def _fetch_candidate_reference_jpeg(cand, output_bucket):
+def _fetch_candidate_reference_jpegs(cand, output_bucket, max_refs=2):
     cid = str(cand.get("landmarkId") or "")
     raw_lbl = str(cand.get("label") or cid)
     cname = str(cand.get("datasetClassName") or "").strip() or _sanitize_dataset_class_name(raw_lbl, fallback=cid)
     prefix = f"clean-frames/{cid}_{cname}/"
     try:
-        resp = s3_client.list_objects_v2(Bucket=output_bucket, Prefix=prefix, MaxKeys=15)
-        for obj in resp.get("Contents", []):
-            k = obj.get("Key", "")
-            if k.lower().endswith((".jpg", ".jpeg", ".png")) and 0 < int(obj.get("Size", 0)) < 3_000_000:
-                raw = s3_client.get_object(Bucket=output_bucket, Key=k)["Body"].read()
-                norm = _normalize_jpeg_bytes(raw)
-                if norm:
-                    return norm
+        resp = s3_client.list_objects_v2(Bucket=output_bucket, Prefix=prefix, MaxKeys=80)
+        valid = [
+            obj for obj in resp.get("Contents", [])
+            if obj.get("Key", "").lower().endswith((".jpg", ".jpeg", ".png"))
+            and 0 < int(obj.get("Size", 0)) < 3_000_000
+        ]
+        if not valid:
+            return []
+        idxs = [0] if len(valid) == 1 or max_refs == 1 else [0, max(1, (len(valid) * 3) // 4)]
+        out = []
+        for idx in idxs[:max_refs]:
+            raw = s3_client.get_object(Bucket=output_bucket, Key=valid[idx]["Key"])["Body"].read()
+            norm = _normalize_jpeg_bytes(raw)
+            if norm:
+                out.append(norm)
+        return out
     except Exception as exc:
         print(f"Candidate frame lookup skipped for {cid}: {exc}")
-    return None
+    return []
 
 
-def _compare_candidate_with_bedrock(sample_jpegs, new_label, cand, ref_jpeg, model_id):
+def _compare_candidate_with_bedrock(sample_jpegs, new_label, cand, ref_jpegs, model_id):
     cname = str(cand.get("displayName") or cand.get("label") or "an existing landmark")
     cid = str(cand.get("landmarkId") or "")
     alt_note = f", alt diff {cand['_altitudeDiffMeters']}m" if "_altitudeDiffMeters" in cand else ""
-    content = [{"text": f"NEW SUBMISSION FRAMES (claimed name: '{new_label}', 2 angles):"}]
+    refs = ref_jpegs if isinstance(ref_jpegs, list) else [ref_jpegs]
+    content = [{"text": f"NEW SUBMISSION FRAMES (claimed name: '{new_label}', {len(sample_jpegs[:2])} angle(s)):"}]
     for b in sample_jpegs[:2]:
         content.append({"image": {"format": "jpeg", "source": {"bytes": b}}})
     content.append({
-        "text": f"EXISTING NEARBY LANDMARK: '{cname}' ({cand['_distanceMeters']}m away{alt_note}):"
+        "text": f"EXISTING NEARBY LANDMARK: '{cname}' ({cand['_distanceMeters']}m away{alt_note}, {len(refs[:2])} angle(s)):"
     })
-    content.append({"image": {"format": "jpeg", "source": {"bytes": ref_jpeg}}})
+    for rb in refs[:2]:
+        content.append({"image": {"format": "jpeg", "source": {"bytes": rb}}})
     content.append({
         "text": (
             "Compare the NEW SUBMISSION FRAMES against the EXISTING NEARBY LANDMARK above.\n"
             "Decide if they show the EXACT SAME physical building, storefront, sign, object, or exhibit "
             "(even from a different angle, distance, or lighting).\n"
-            "DO NOT flag neighboring businesses in a strip mall, adjacent buildings, separate exhibits/tanks/terrariums/displays "
-            "inside the same aquarium, museum, or venue, or different animal species/objects next door.\n"
-            "Only return is_duplicate=true if you are highly confident (confidence >= 0.85) it is the exact same subject.\n"
-            'Respond with ONLY raw JSON: {"is_duplicate": false} OR '
-            '{"is_duplicate": true, "confidence": <float 0.0-1.0>, "reason": "<short factual reason>"}'
+            "DO NOT flag neighboring businesses, adjacent buildings, or separate exhibits/tanks/displays next door "
+            "inside the same aquarium, museum, or venue.\n"
+            'Respond with ONLY raw JSON: {"is_duplicate": <bool>, "confidence": <float 0.0-1.0>, "reason": "<short factual reason>"}'
         )
     })
     try:
@@ -642,7 +650,8 @@ def _compare_candidate_with_bedrock(sample_jpegs, new_label, cand, ref_jpeg, mod
         parsed = _parse_json_object(raw_reply)
         is_dup = bool(parsed and parsed.get("is_duplicate") is True)
         conf = float(parsed.get("confidence", 0) or 0) if parsed else 0.0
-        print(f"Duplicate check vs {cid} ('{cname}', {cand['_distanceMeters']}m{alt_note}): is_duplicate={is_dup}, confidence={conf}")
+        reason_txt = str(parsed.get("reason") or "").strip() if parsed else ""
+        print(f"Duplicate check vs {cid} ('{cname}', {cand['_distanceMeters']}m{alt_note}): is_duplicate={is_dup}, confidence={conf}, reason={reason_txt[:140]}")
         if is_dup and conf >= 0.85:
             return {
                 "duplicateOfLandmarkId": cid,
@@ -707,9 +716,9 @@ def _run_gps_visual_duplicate_check(sample_jpegs, landmark_id, landmark_record, 
     # 1. Cross-account duplicates: keep normal blocking rejection flow
     other_labeled = []
     for cand in other_owner_cands[:6]:
-        ref_jpeg = _fetch_candidate_reference_jpeg(cand, output_bucket)
-        if ref_jpeg:
-            other_labeled.append((cand, ref_jpeg))
+        ref_jpegs = _fetch_candidate_reference_jpegs(cand, output_bucket, max_refs=2)
+        if ref_jpegs:
+            other_labeled.append((cand, ref_jpegs))
     if other_labeled:
         print(f"Duplicate check: comparing {landmark_id} ('{new_label}') against {len(other_labeled)} other-owner landmark(s)...")
         for cand, ref_jpeg in other_labeled:
@@ -725,9 +734,9 @@ def _run_gps_visual_duplicate_check(sample_jpegs, landmark_id, landmark_record, 
     # 2. Same-account duplicates: non-blocking warning + push notification only
     same_labeled = []
     for cand in same_owner_cands[:6]:
-        ref_jpeg = _fetch_candidate_reference_jpeg(cand, output_bucket)
-        if ref_jpeg:
-            same_labeled.append((cand, ref_jpeg))
+        ref_jpegs = _fetch_candidate_reference_jpegs(cand, output_bucket, max_refs=2)
+        if ref_jpegs:
+            same_labeled.append((cand, ref_jpegs))
     if same_labeled:
         print(f"Duplicate check: comparing {landmark_id} ('{new_label}') against {len(same_labeled)} same-owner landmark(s) (warn-only)...")
         for cand, ref_jpeg in same_labeled:
