@@ -275,6 +275,8 @@ class UploadService(
         horizontalAccuracy: Double?,
         videoFiles: List<File>,
         imageJpegData: ByteArray?,
+        altitude: Double? = null,
+        verticalAccuracy: Double? = null,
     ): PositiveSubmissionResult {
         if (!uploadGuard.compareAndSet(false, true)) {
             throw PositiveUploadError.UploadAlreadyInProgress
@@ -316,6 +318,8 @@ class UploadService(
                     longitude = longitude,
                     horizontalAccuracy = horizontalAccuracy,
                     imageJpegData = imageJpegData,
+                    altitude = altitude,
+                    verticalAccuracy = verticalAccuracy,
                 )
             } else {
                 uploadVideo(
@@ -330,17 +334,25 @@ class UploadService(
                     longitude = longitude,
                     horizontalAccuracy = horizontalAccuracy,
                     videoFiles = videoFiles,
+                    altitude = altitude,
+                    verticalAccuracy = verticalAccuracy,
                 )
             }
         } catch (error: Throwable) {
-            Log.e("LookSee_UploadService", "Upload failed: ${error.message}", error)
+            val failure = when (error) {
+                is LookSeeFailure -> error
+                is VideoMergeError -> LookSeeFailure("Prepare video", error.message.orEmpty(), "UPL-MERGE-VALIDATION")
+                is PositiveUploadError -> LookSeeFailure("Check upload details", error.message.orEmpty(), "UPL-CHECK-VALIDATION")
+                else -> LookSeeFailure.local(error, "Upload media", "UPL")
+            }
+            Log.e("LookSee_UploadService", "Upload failed: ${failure.message}", error)
             updateStage(
                 PositiveUploadStage.FAILED,
                 _progress.value,
                 "Upload couldn’t be completed",
-                userFriendlyMessage(error),
+                failure.message ?: userFriendlyMessage(error),
             )
-            throw error
+            throw failure
         } finally {
             _isUploading.value = false
             uploadGuard.set(false)
@@ -369,6 +381,8 @@ class UploadService(
         longitude: Double?,
         horizontalAccuracy: Double?,
         imageJpegData: ByteArray,
+        altitude: Double? = null,
+        verticalAccuracy: Double? = null,
     ): PositiveSubmissionResult {
         if (imageJpegData.isEmpty()) throw PositiveUploadError.MissingImageData
 
@@ -429,6 +443,8 @@ class UploadService(
             longitude = longitude,
             horizontalAccuracy = horizontalAccuracy,
             thumbnailS3Key = uploadedThumbnailS3Key,
+            altitude = altitude,
+            verticalAccuracy = verticalAccuracy,
         )
         finalizeSubmission(completeRequest, idToken)
 
@@ -458,19 +474,21 @@ class UploadService(
         longitude: Double?,
         horizontalAccuracy: Double?,
         videoFiles: List<File>,
+        altitude: Double? = null,
+        verticalAccuracy: Double? = null,
     ): PositiveSubmissionResult {
         val mergedFile: File
         val deleteAfterUpload: Boolean
 
-        if (videoFiles.size == 1) {
+        if (videoFiles.size == 1 && videoFiles.first().length() <= 20L * 1024L * 1024L) {
             mergedFile = videoFiles.first()
             deleteAfterUpload = false
         } else {
             updateStage(
                 PositiveUploadStage.PREPARING_UPLOAD,
                 0.08,
-                "Combining your clips",
-                "Stitching ${videoFiles.size} clip(s) into one video.",
+                if (videoFiles.size == 1) "Optimizing your video" else "Combining your clips",
+                if (videoFiles.size == 1) "Compressing your video for faster upload." else "Stitching ${videoFiles.size} clip(s) into one video.",
             )
             val mergedUri = VideoMerger.mergeAndValidate(
                 context,
@@ -478,7 +496,7 @@ class UploadService(
                 MINIMUM_COMBINED_VIDEO_DURATION_SECONDS,
             )
             mergedFile = File(mergedUri.path!!)
-            deleteAfterUpload = true
+            deleteAfterUpload = mergedFile.absolutePath != videoFiles.first().absolutePath
         }
 
         try {
@@ -540,6 +558,8 @@ class UploadService(
                 longitude = longitude,
                 horizontalAccuracy = horizontalAccuracy,
                 thumbnailS3Key = uploadedThumbnailS3Key,
+                altitude = altitude,
+                verticalAccuracy = verticalAccuracy,
             )
             finalizeSubmission(completeRequest, idToken)
 
@@ -618,7 +638,7 @@ class UploadService(
             timeoutMillis = API_TIMEOUT_MILLIS,
             extraHeaders = mapOf("x-looksee-client-platform" to "android"),
         )
-        validateApiResponse(response)
+        validateApiResponse(response, "Start upload", "UPL-INIT")
         return try {
             gson.fromJson(response.body, InitSubmissionResponse::class.java)
                 ?: throw PositiveUploadError.InvalidResponse
@@ -647,6 +667,8 @@ class UploadService(
                 timeoutMillis = API_TIMEOUT_MILLIS,
                 extraHeaders = mapOf("x-looksee-client-platform" to "android"),
             ),
+            "Finish upload",
+            "UPL-SAVE",
         )
     }
 
@@ -656,17 +678,17 @@ class UploadService(
         return if (trimmed.startsWith("Bearer ", ignoreCase = true)) trimmed else "Bearer $trimmed"
     }
 
-    private fun validateApiResponse(response: UploadHttpResponse) {
+    private fun validateApiResponse(response: UploadHttpResponse, step: String, code: String) {
         if (response.statusCode !in 200..299) {
             Log.e("LookSee_UploadService", "API Error HTTP ${response.statusCode}: ${response.body}")
-            throw PositiveUploadError.BadStatus(response.statusCode, response.body)
+            throw LookSeeFailure.http(response.statusCode, response.body, step, code, response.headers)
         }
     }
 
     private fun validateS3Response(response: UploadHttpResponse) {
         if (response.statusCode !in 200..299) {
             Log.e("LookSee_UploadService", "S3 Error HTTP ${response.statusCode}: ${response.body}")
-            throw PositiveUploadError.BadStatus(response.statusCode, "The S3 media upload failed.")
+            throw LookSeeFailure.http(response.statusCode, "", "Upload media", "UPL-SEND", response.headers)
         }
     }
 
@@ -733,6 +755,7 @@ fun String?.normalizedOptionalText(): String? = this?.trim()?.takeIf(String::isN
 data class UploadHttpResponse(
     val statusCode: Int,
     val body: String = "",
+    val headers: Map<String, String> = emptyMap(),
 )
 
 interface UploadHttpClient {

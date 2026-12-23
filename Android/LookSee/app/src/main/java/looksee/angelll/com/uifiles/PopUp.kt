@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -41,7 +42,8 @@ import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import looksee.angelll.com.models.*
-import looksee.angelll.com.ui.theme.AppleBlue
+import java.net.HttpURLConnection
+import org.json.JSONObject
 
 @Composable
 fun PopUp(userEmail: String? = null) {
@@ -74,8 +76,40 @@ fun PopUp(userEmail: String? = null) {
 
     var showReportSheet by remember { mutableStateOf(false) }
 
+    LaunchedEffect(infoView.landmarkId, infoView.isOwnerPreview) {
+        val currentLandmarkId = infoView.landmarkId.trim()
+        if (infoView.isOwnerPreview || currentLandmarkId.isEmpty()) return@LaunchedEffect
+        val currentOwnerId = infoView.reportedOwnerId?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown"
+        withContext(Dispatchers.IO) {
+            var conn: HttpURLConnection? = null
+            try {
+                val payload = JSONObject().apply {
+                    put("landmarkId", currentLandmarkId)
+                    put("ownerUserId", currentOwnerId)
+                }.toString().toByteArray(Charsets.UTF_8)
+                val securityHeaders = AppAttestService.buildSecurityHeaders(context, payload)
+                conn = (URL("https://d11vl3v9w133rh.cloudfront.net/analytics/click").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    securityHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+                }
+                conn.outputStream.use { it.write(payload) }
+                conn.responseCode
+            } catch (_: Exception) {
+                // Fire-and-forget analytics ping
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
+
     fun normalizedURL(rawValue: String): String? {
         val cleaned = rawValue.trim()
+            .replace("looksee-app-uploads.s3.us-east-1.amazonaws.com", "d1fjsmhmay9z6x.cloudfront.net")
+            .replace("looksee-app-uploads.s3.amazonaws.com", "d1fjsmhmay9z6x.cloudfront.net")
         if (cleaned.isEmpty()) return null
         return if (cleaned.lowercase().startsWith("http://") || cleaned.lowercase().startsWith("https://")) {
             cleaned
@@ -131,12 +165,14 @@ fun PopUp(userEmail: String? = null) {
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = displayDescription,
-                            fontSize = 16.sp,
-                            color = Color.White.copy(alpha = 0.7f),
-                            lineHeight = 24.sp
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = displayDescription,
+                                fontSize = 16.sp,
+                                color = Color.White.copy(alpha = 0.7f),
+                                lineHeight = 24.sp
+                            )
+                        }
                     }
 
                     val websiteUrl = normalizedURL(infoView.landmarkWebsiteUrl)
@@ -237,7 +273,7 @@ fun PopUp(userEmail: String? = null) {
                                     }
                                 },
                                 modifier = Modifier.weight(1f).height(56.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(0.1f), contentColor = AppleBlue),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(0.1f), contentColor = Color(0xFF387DFF)),
                                 shape = RoundedCornerShape(16.dp)
                             ) {
                                 Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -295,11 +331,11 @@ fun PopUp(userEmail: String? = null) {
                         Spacer(Modifier.width(48.dp))
                         Text("Promotion Image", color = Color.White, fontWeight = FontWeight.Bold)
                         TextButton(onClick = { selectedPromotionImage = null }) {
-                            Text("Done", color = purpleStart, fontWeight = FontWeight.Bold)
+                            Text("Done", color = Color(0xFF387DFF), fontWeight = FontWeight.Bold)
                         }
                     }
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        PromoImageLoader(url = selectedPromotionImage!!, contentScale = ContentScale.Fit)
+                        PromoImageLoader(url = selectedPromotionImage!!, contentScale = ContentScale.Fit, failureLabel = "Could not load image")
                     }
                 }
             }
@@ -318,20 +354,24 @@ fun PopUp(userEmail: String? = null) {
 }
 
 @Composable
-fun PromoImageLoader(url: String, contentScale: ContentScale = ContentScale.Fit) {
-    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
+fun PromoImageLoader(
+    url: String,
+    contentScale: ContentScale = ContentScale.Fit,
+    failureLabel: String = "Promotion image unavailable",
+) {
+    var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
+    var isLoading by remember(url) { mutableStateOf(true) }
 
     LaunchedEffect(url) {
-        withContext(Dispatchers.IO) {
-            try {
-                val stream = URL(url).openStream()
-                bitmap = BitmapFactory.decodeStream(stream)
-                isLoading = false
-            } catch (_: Exception) {
-                isLoading = false
-            }
+        isLoading = true
+        bitmap = null
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching {
+                URL(url).openStream().use { stream -> BitmapFactory.decodeStream(stream) }
+            }.getOrNull()
         }
+        bitmap = decoded
+        isLoading = false
     }
 
     if (isLoading) {
@@ -347,7 +387,13 @@ fun PromoImageLoader(url: String, contentScale: ContentScale = ContentScale.Fit)
         )
     } else {
         Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.06f)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.Image, contentDescription = null, tint = Color.Gray)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(Icons.Default.Image, contentDescription = null, tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(28.dp))
+                Text(failureLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.65f))
+            }
         }
     }
 }

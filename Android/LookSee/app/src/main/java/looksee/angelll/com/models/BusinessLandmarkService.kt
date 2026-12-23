@@ -107,6 +107,14 @@ object BusinessProcessingTracker {
         }
     }
 
+    fun clearLandmarkProcessingNewData(landmarkId: String) {
+        val current = _state.value.snapshots
+        val remaining = current.filterNot { it.landmarkId == landmarkId }
+        if (remaining.size != current.size) {
+            _state.value = ProcessingTrackerState(remaining)
+        }
+    }
+
     fun isLandmarkProcessingNewData(
         landmark: BusinessLandmark,
         trackerState: ProcessingTrackerState = _state.value
@@ -121,7 +129,14 @@ object BusinessProcessingTracker {
 sealed class BusinessLandmarkServiceError(message: String) : Exception(message) {
     data object NotSignedIn : BusinessLandmarkServiceError("You must be signed in before managing landmarks.")
     data object TokensUnavailable : BusinessLandmarkServiceError("Cognito tokens were unavailable.")
-    class BadStatus(val code: Int, val responseBody: String) : BusinessLandmarkServiceError("API error $code: $responseBody")
+    class BadStatus(
+        val code: Int,
+        val responseBody: String,
+        val headers: Map<String, String> = emptyMap(),
+    ) : BusinessLandmarkServiceError(
+        LookSeeFailure.http(code, responseBody, "Manage landmarks", "LANDMARK", headers).message
+            ?: "API error $code"
+    )
     data object InvalidUploadUrl : BusinessLandmarkServiceError("The upload URL returned by the server was invalid.")
     data object NoHardNegativeUploadTarget : BusinessLandmarkServiceError("The hard-negative upload request did not return an upload target.")
     data object InvalidResponse : BusinessLandmarkServiceError("The server returned an invalid response.")
@@ -130,6 +145,9 @@ sealed class BusinessLandmarkServiceError(message: String) : Exception(message) 
 
 fun interface BusinessLandmarkDataSource {
     suspend fun fetchBusinessLandmarks(): BusinessLandmarkListResponse
+    suspend fun dismissDuplicateWarning(landmarkId: String): BusinessLandmark {
+        throw UnsupportedOperationException("dismissDuplicateWarning not implemented")
+    }
 }
 
 fun interface HardNegativeRetryDataSource {
@@ -253,6 +271,22 @@ class BusinessLandmarkService internal constructor(
         )
         return finalUrl
     }
+
+    override suspend fun dismissDuplicateWarning(landmarkId: String): BusinessLandmark =
+        patchBusinessLandmark(
+            landmarkId,
+            BusinessLandmarkPatchBody(duplicateWarningDismissed = true),
+        )
+
+    suspend fun submitLandmarkAppeal(
+        landmarkId: String,
+        message: String,
+    ): BusinessLandmarkAppealResponse = requestJson(
+        method = "POST",
+        url = "${businessLandmarkUrl(landmarkId)}/appeal",
+        body = BusinessLandmarkAppealRequest(message = message),
+        responseType = BusinessLandmarkAppealResponse::class.java,
+    )
 
     suspend fun deleteLandmark(landmarkId: String, confirmation: String): BusinessLandmarkDeleteResponse = requestJson(
         method = "DELETE",
@@ -422,7 +456,7 @@ class BusinessLandmarkService internal constructor(
                 )
                 if (response.statusCode !in 200..299) {
                     Log.e("LookSee_Debug_Upload", "❌ S3 PUT FAILED! HTTP ${response.statusCode}: ${response.bodyText}")
-                    throw BusinessLandmarkServiceError.BadStatus(response.statusCode, response.bodyText)
+                    throw LookSeeFailure.http(response.statusCode, "", "Send media", "UPL-SEND", response.headers)
                 } else {
                     Log.d("LookSee_Debug_Upload", "✅ S3 PUT SUCCESS! HTTP ${response.statusCode}")
                 }
@@ -463,7 +497,7 @@ class BusinessLandmarkService internal constructor(
 
                 if (response.statusCode !in 200..299) {
                     Log.e("LookSee_Debug_Upload", "❌ S3 POST FAILED! HTTP ${response.statusCode}: ${response.bodyText}")
-                    throw BusinessLandmarkServiceError.BadStatus(response.statusCode, response.bodyText)
+                    throw LookSeeFailure.http(response.statusCode, "", "Send media", "UPL-SEND", response.headers)
                 } else {
                     Log.d("LookSee_Debug_Upload", "✅ S3 POST SUCCESS! HTTP ${response.statusCode}")
                 }
@@ -515,6 +549,7 @@ class BusinessLandmarkService internal constructor(
             throw BusinessLandmarkServiceError.BadStatus(
                 response.statusCode,
                 response.bodyText,
+                response.headers,
             )
         }
     }
@@ -541,6 +576,7 @@ class BusinessLandmarkService internal constructor(
         val isActive: Boolean? = null,
         val isVisibleOnMap: Boolean? = null,
         val promotionEnabled: Boolean? = null,
+        val duplicateWarningDismissed: Boolean? = null,
     )
 
     private data class ThumbnailImageUploadInitBody(
@@ -595,6 +631,18 @@ data class BusinessLandmarkListResponse(val items: List<BusinessLandmark> = empt
 data class BusinessLandmarkUpdateResponse(val ok: Boolean = false, val item: BusinessLandmark = BusinessLandmark())
 data class BusinessLandmarkDeleteResponse(val ok: Boolean = false, val message: String? = null, val landmarkId: String = "", val status: String? = null)
 
+data class BusinessLandmarkAppealRequest(val message: String)
+
+data class BusinessLandmarkAppealResponse(
+    val ok: Boolean = false,
+    val landmarkId: String = "",
+    val status: String? = null,
+    val appealStatus: String? = null,
+    val ticketId: String? = null,
+    val tokenHoldStatus: String? = null,
+    val message: String? = null,
+)
+
 data class BusinessLandmark(
     val landmarkId: String = "",
     val label: String = "",
@@ -619,6 +667,19 @@ data class BusinessLandmark(
     val cleanFrameCount: Int? = null,
     val requiredFrames: Int? = null,
     val secondsNeeded: Int? = null,
+    val rejectionReason: String? = null,
+    val rejectionCategory: String? = null,
+    val rejectedAt: Long? = null,
+    val appealStatus: String? = null,
+    val appealMessage: String? = null,
+    val appealTicketId: String? = null,
+    val appealSubmittedAt: Long? = null,
+    val tokenHoldStatus: String? = null,
+    val altitude: Double? = null,
+    val duplicateWarningLandmarkId: String? = null,
+    val duplicateWarningLabel: String? = null,
+    val duplicateWarningDismissed: Boolean? = null,
+    val duplicateWarningAt: Long? = null,
 ) {
     val id: String get() = landmarkId
     val resolvedThumbnailUrl: String? get() = normalizeLookSeeMediaUrl(thumbnailUrl)
@@ -629,12 +690,28 @@ data class BusinessLandmark(
         return fallback.ifEmpty { "Untitled Landmark" }
     }
     val displayDescription: String get() = shortDescription?.trim()?.takeIf(String::isNotEmpty) ?: "No description available."
+    val isRejected: Boolean get() = status?.trim()?.uppercase() == "REJECTED"
+    val isAppealPending: Boolean get() = status?.trim()?.uppercase() == "APPEAL_PENDING"
+    val isModerationLocked: Boolean get() = isRejected || isAppealPending
+    val hasExhaustedAppeal: Boolean get() = appealStatus?.trim()?.uppercase() == "DENIED"
     val isAlreadyTrained: Boolean get() {
         if (isTrained == true) return true
         val normalized = status?.trim()?.uppercase() ?: ""
         return normalized == "ACTIVE" || normalized == "INACTIVE"
     }
+    val hasActiveDuplicateWarning: Boolean get() {
+        if (duplicateWarningDismissed == true) return false
+        val matchedName = duplicateWarningLabel?.trim() ?: ""
+        val matchedId = duplicateWarningLandmarkId?.trim() ?: ""
+        return matchedName.isNotEmpty() || matchedId.isNotEmpty()
+    }
+    val duplicateWarningDisplayLabel: String get() {
+        val matchedName = duplicateWarningLabel?.trim() ?: ""
+        return matchedName.ifEmpty { "an existing landmark" }
+    }
     val displayStatus: String get() = when (status) {
+        "REJECTED" -> "Rejected"
+        "APPEAL_PENDING" -> "Under Review"
         "NEEDS_MORE_MEDIA" -> "Action Needed"
         "PREPARING_DATA" -> "Preparing Data"
         "PENDING_TRAINING" -> "Waiting for Training"
@@ -672,7 +749,7 @@ sealed class BusinessPromotionEditorContext {
     abstract val navigationTitle: String
     abstract val saveButtonTitle: String
     abstract val existingPromotion: BusinessPromotion?
-    data class Create(override val navigationTitle: String = "New Promotion", override val saveButtonTitle: String = "Add", override val existingPromotion: BusinessPromotion? = null) : BusinessPromotionEditorContext()
+    data class Create(override val navigationTitle: String = "Add Promotion", override val saveButtonTitle: String = "Create", override val existingPromotion: BusinessPromotion? = null) : BusinessPromotionEditorContext()
     data class Edit(val promotion: BusinessPromotion, override val navigationTitle: String = "Edit Promotion", override val saveButtonTitle: String = "Save", override val existingPromotion: BusinessPromotion? = promotion) : BusinessPromotionEditorContext()
 }
 
@@ -684,6 +761,8 @@ fun normalizeLookSeeMediaUrl(rawUrl: String?): String? {
     if (trimmed.isEmpty()) return null
     if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
         return trimmed
+            .replace("looksee-app-uploads.s3.us-east-1.amazonaws.com", "d1fjsmhmay9z6x.cloudfront.net")
+            .replace("looksee-app-uploads.s3.amazonaws.com", "d1fjsmhmay9z6x.cloudfront.net")
     }
     if (trimmed.startsWith("s3://", ignoreCase = true)) {
         val withoutScheme = trimmed.removePrefix("s3://")
@@ -724,7 +803,7 @@ internal data class BusinessHttpRequest(
     val headers: Map<String, String>? = null
 )
 
-internal data class BusinessHttpResponse(val statusCode: Int, val body: ByteArray = ByteArray(0)) { val bodyText: String get() = body.toString(Charsets.UTF_8) }
+internal data class BusinessHttpResponse(val statusCode: Int, val body: ByteArray = ByteArray(0), val headers: Map<String, String> = emptyMap()) { val bodyText: String get() = body.toString(Charsets.UTF_8) }
 
 internal fun interface BusinessHttpClient { suspend fun execute(request: BusinessHttpRequest): BusinessHttpResponse }
 
@@ -770,7 +849,10 @@ internal class UrlConnectionBusinessHttpClient : BusinessHttpClient {
                 val status = connection.responseCode
                 val stream = if (status in 200..299) { connection.inputStream } else { connection.errorStream }
 
-                BusinessHttpResponse(statusCode = status, body = stream?.use { it.readBytes() } ?: ByteArray(0))
+                val responseHeaders = connection.headerFields
+                    .filterKeys { it != null }
+                    .mapValues { (_, values) -> values.firstOrNull().orEmpty() }
+                BusinessHttpResponse(statusCode = status, body = stream?.use { it.readBytes() } ?: ByteArray(0), headers = responseHeaders)
             } finally {
                 // Keep stream open for OS connection pooling
             }

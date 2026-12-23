@@ -9,7 +9,11 @@ import kotlinx.coroutines.flow.asStateFlow
 class NearbyLandmarkServiceException(
     val statusCode: Int,
     val responseBody: String,
-) : Exception("Nearby landmarks API error $statusCode: $responseBody")
+    val headers: Map<String, String> = emptyMap(),
+) : Exception(
+    LookSeeFailure.http(statusCode, responseBody, "Find nearby landmarks", "NEARBY", headers).message
+        ?: "Nearby landmarks API error $statusCode"
+)
 
 class NearbyLandmarkService internal constructor(
     private val httpClient: BusinessHttpClient,
@@ -55,6 +59,7 @@ class NearbyLandmarkService internal constructor(
                 throw NearbyLandmarkServiceException(
                     response.statusCode,
                     response.bodyText,
+                    response.headers,
                 )
             }
             val decoded = gson.fromJson(
@@ -65,7 +70,11 @@ class NearbyLandmarkService internal constructor(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            _errorMessage.value = error.message ?: "Unable to load nearby landmarks."
+            _errorMessage.value = if (error is NearbyLandmarkServiceException) {
+                error.message
+            } else {
+                LookSeeFailure.local(error, "Find nearby landmarks", "NEARBY").message
+            }
         } finally {
             _isLoading.value = false
         }

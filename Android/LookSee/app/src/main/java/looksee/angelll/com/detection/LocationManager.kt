@@ -18,11 +18,14 @@ import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import android.os.Build
 
 data class LookSeeLocationFix(
     val latitude: Double,
     val longitude: Double,
     val accuracyMeters: Float,
+    val altitudeMeters: Double? = null,
+    val verticalAccuracyMeters: Double? = null,
 ) {
     fun isUsable(): Boolean =
         latitude.isFinite() && latitude in -90.0..90.0 &&
@@ -122,7 +125,7 @@ class LocationManager(context: Context) : AutoCloseable {
 
         // Match iOS distance filter 15 meters
         val locationRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L)
-            .setMinUpdateDistanceMeters(10f)
+            .setMinUpdateDistanceMeters(15f)
             .build()
 
         Log.d("LookSee_Debug_Location", "Requesting continuous location updates...")
@@ -148,10 +151,17 @@ class LocationManager(context: Context) : AutoCloseable {
     }
 
     private fun publish(location: Location) {
+        val hasValidVerticalAccuracy = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            location.hasAltitude() &&
+            location.altitude.isFinite() &&
+            location.hasVerticalAccuracy() &&
+            location.verticalAccuracyMeters >= 0f
         val fix = LookSeeLocationFix(
             latitude = location.latitude,
             longitude = location.longitude,
             accuracyMeters = location.accuracy,
+            altitudeMeters = if (hasValidVerticalAccuracy) location.altitude else null,
+            verticalAccuracyMeters = if (hasValidVerticalAccuracy) location.verticalAccuracyMeters.toDouble() else null,
         )
         if (!fix.isUsable()) {
             Log.w("LookSee_Debug_Location", "Location not usable (inf/nan)")

@@ -152,8 +152,11 @@ fun Tier2LandmarkRecordScreen(
     }
 
     fun saveToArchiveFromPrompt() {
-        val lat = pendingArchiveLocation?.latitude ?: currentFix?.latitude ?: 0.0
-        val lon = pendingArchiveLocation?.longitude ?: currentFix?.longitude ?: 0.0
+        val locFix = pendingArchiveLocation ?: currentFix
+        val lat = locFix?.latitude ?: 0.0
+        val lon = locFix?.longitude ?: 0.0
+        val alt = locFix?.altitudeMeters
+        val vAcc = locFix?.verticalAccuracyMeters
         val id = selectedLandmark?.landmarkId
         val label = selectedLandmark?.label ?: "Tier 2 Media"
         val desc = selectedLandmark?.shortDescription ?: ""
@@ -163,7 +166,7 @@ fun Tier2LandmarkRecordScreen(
             val uriToSave = pendingArchiveUri
             if (uriToSave != null) {
                 val file = File(uriToSave.path ?: "")
-                OfflineMediaManager.shared(context).archiveVideo(file, lat, lon, id, label, desc, "", negFile, true)
+                OfflineMediaManager.shared(context).archiveVideo(file, lat, lon, id, label, desc, "", negFile, true, alt, vAcc)
             }
             withContext(Dispatchers.Main) {
                 discardPendingMedia()
@@ -177,11 +180,13 @@ fun Tier2LandmarkRecordScreen(
         val uri = pickedVideoUri ?: return
         val lat = extractedLatitude ?: currentFix?.latitude ?: 0.0
         val lon = extractedLongitude ?: currentFix?.longitude ?: 0.0
+        val alt = currentFix?.altitudeMeters
+        val vAcc = currentFix?.verticalAccuracyMeters
         val negFile = capturedNegativeVideo?.file
 
         coroutineScope.launch(Dispatchers.IO) {
             val file = File(uri.path ?: "")
-            OfflineMediaManager.shared(context).archiveVideo(file, lat, lon, landmark.landmarkId, landmark.label, landmark.shortDescription, "", negFile, true)
+            OfflineMediaManager.shared(context).archiveVideo(file, lat, lon, landmark.landmarkId, landmark.label, landmark.shortDescription, "", negFile, true, alt, vAcc)
             withContext(Dispatchers.Main) {
                 clearScreen()
                 statusText = "Media securely saved to Upload Queue."
@@ -208,7 +213,9 @@ fun Tier2LandmarkRecordScreen(
                     extractedLatitude ?: currentFix?.latitude ?: 0.0,
                     extractedLongitude ?: currentFix?.longitude ?: 0.0,
                     currentFix?.accuracyMeters?.toDouble() ?: 0.0,
-                    listOf(file), null
+                    listOf(file), null,
+                    currentFix?.altitudeMeters,
+                    currentFix?.verticalAccuracyMeters
                 )
                 capturedNegativeVideo?.let { negVideo ->
                     hardNegativeUploadService.upload(landmark.landmarkId, idToken, negVideo)
@@ -216,7 +223,7 @@ fun Tier2LandmarkRecordScreen(
                 clearScreen()
                 statusText = "Media uploaded successfully."
             } catch (e: Exception) {
-                statusText = "Upload failed."
+                statusText = LookSeeFailure.local(e, "Landmark upload", "TIER2").message ?: "Upload failed."
                 Log.e("Upload", "Failed", e)
             }
         }

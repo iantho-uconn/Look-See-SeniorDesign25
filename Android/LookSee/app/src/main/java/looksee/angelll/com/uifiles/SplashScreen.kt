@@ -78,7 +78,7 @@ fun SplashScreen(onTimeout: () -> Unit) {
             ) {
                 Text(
                     text = "Get Started",
-                    color = Color(0xFF990FFC), // iOS purple
+                    color = Color(0xFF990FFA), // iOS purple
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp
                 )

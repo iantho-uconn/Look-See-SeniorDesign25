@@ -51,6 +51,8 @@ import kotlinx.coroutines.withContext
 import looksee.angelll.com.viewmodels.AuthViewModel
 import kotlin.math.cos
 import kotlin.math.sin
+import looksee.angelll.com.models.AppAttestService
+import looksee.angelll.com.models.LookSeeFailure
 
 data class TimeSeriesPoint(val date: Date, val clicks: Int)
 
@@ -95,16 +97,26 @@ class BusinessAnalyticsViewModel : ViewModel() {
         errorMessage = null
 
         viewModelScope.launch(Dispatchers.IO) {
+            var conn: HttpURLConnection? = null
             try {
                 val token = vm.fetchIdToken()
+                val securityHeaders = AppAttestService.buildSecurityHeaders(ByteArray(0))
                 val url = URL("https://d11vl3v9w133rh.cloudfront.net/analytics")
-                val conn = url.openConnection() as HttpURLConnection
-                conn.requestMethod = "GET"
-                if (token.isNotEmpty()) {
-                    conn.setRequestProperty("Authorization", "Bearer $token")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 15_000
+                    readTimeout = 20_000
+                    setRequestProperty("Accept", "application/json")
+                    if (token.isNotEmpty()) {
+                        setRequestProperty("Authorization", "Bearer $token")
+                    }
+                    securityHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
                 }
 
                 val code = conn.responseCode
+                val responseHeaders = conn.headerFields
+                    .filterKeys { it != null }
+                    .mapValues { (_, values) -> values.firstOrNull().orEmpty() }
                 val responseData = if (code in 200..299) {
                     conn.inputStream.bufferedReader().use { it.readText() }
                 } else {
@@ -118,19 +130,21 @@ class BusinessAnalyticsViewModel : ViewModel() {
                             data = decoded.analytics
                             isLoading = false
                         } catch (_: Exception) {
-                            errorMessage = "AWS sent back: $responseData"
+                            errorMessage = "LookSee couldn’t read the analytics data. Refresh and report this build if it continues. [STATS-DECODE]"
                             isLoading = false
                         }
                     } else {
-                        errorMessage = "Failed to load data. Status Code: $code"
+                        errorMessage = LookSeeFailure.http(code, responseData.orEmpty(), "Load analytics", "STATS", responseHeaders).message
                         isLoading = false
                     }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    errorMessage = e.localizedMessage
+                    errorMessage = LookSeeFailure.local(e, "Load analytics", "STATS").message
                     isLoading = false
                 }
+            } finally {
+                conn?.disconnect()
             }
         }
     }
@@ -217,15 +231,15 @@ private fun KpiGrid(viewModel: BusinessAnalyticsViewModel, primaryColor: Color, 
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("TOTAL VIEWS", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
+                Text("Total Views", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
                 Text("${viewModel.totalViews}", fontSize = 42.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
             }
             Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(32.dp), tint = primaryColor.copy(alpha = 0.2f))
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            KpiCard(title = "LANDMARKS", value = "${viewModel.data.size}", icon = Icons.Default.Place, color = Color(0xFFAF52DE), bg = bg, modifier = Modifier.weight(1f))
-            KpiCard(title = "TOP PERFORMER", value = viewModel.topLandmark, icon = Icons.Default.Star, color = Color(0xFFFF9F0A), bg = bg, modifier = Modifier.weight(1f))
+            KpiCard(title = "Landmarks", value = "${viewModel.data.size}", icon = Icons.Default.Place, color = Color(0xFFAF52DE), bg = bg, modifier = Modifier.weight(1f))
+            KpiCard(title = "Top Performer", value = viewModel.topLandmark, icon = Icons.Default.Star, color = Color(0xFFFF9F0A), bg = bg, modifier = Modifier.weight(1f))
         }
     }
 }

@@ -41,7 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import looksee.angelll.com.R
-import looksee.angelll.com.ui.theme.AppleBlue
+import looksee.angelll.com.ui.theme.LookSeeBlue
 
 private fun formatAddress(address: Address?): String {
     val name = address?.thoroughfare ?: address?.featureName
@@ -208,7 +208,7 @@ fun LandmarkLocationPickerSheet(
                     Icon(
                         imageVector = Icons.Default.LocationOn,
                         contentDescription = null,
-                        tint = AppleBlue,
+                        tint = LookSeeBlue,
                         modifier = Modifier.size(48.dp).offset(y = (-24).dp)
                     )
                 }
@@ -253,10 +253,10 @@ fun LandmarkLocationPickerSheet(
                         Box(
                             modifier = Modifier
                                 .size(44.dp)
-                                .background(AppleBlue.copy(alpha = 0.12f), CircleShape),
+                                .background(LookSeeBlue.copy(alpha = 0.12f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Place, contentDescription = null, tint = AppleBlue)
+                            Icon(Icons.Default.Place, contentDescription = null, tint = LookSeeBlue)
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -279,7 +279,7 @@ fun LandmarkLocationPickerSheet(
                                     Spacer(Modifier.width(8.dp))
                                     Box(
                                         modifier = Modifier
-                                            .background(AppleBlue.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                                            .background(LookSeeBlue.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
                                             .padding(horizontal = 8.dp, vertical = 2.dp)
                                     ) {
                                         val feet = distanceMoved * 3.28084
@@ -289,7 +289,7 @@ fun LandmarkLocationPickerSheet(
                                             val miles = distanceMoved / 1609.34
                                             String.format(Locale.US, "Moved %.2f mi", miles)
                                         }
-                                        Text(distStr, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AppleBlue)
+                                        Text(distStr, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = LookSeeBlue)
                                     }
                                 }
                             }
@@ -326,7 +326,7 @@ fun LandmarkLocationPickerSheet(
                         },
                         modifier = Modifier.fillMaxWidth().height(56.dp),
                         enabled = !isSaving,
-                        colors = ButtonDefaults.buttonColors(containerColor = AppleBlue),
+                        colors = ButtonDefaults.buttonColors(containerColor = LookSeeBlue),
                         shape = RoundedCornerShape(16.dp)
                     ) {
                         if (isSaving) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
@@ -367,7 +367,7 @@ fun LandmarkLocationPickerSheet(
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = AppleBlue)
+                                colors = ButtonDefaults.buttonColors(containerColor = LookSeeBlue)
                             ) {
                                 Text("Move & Hide on Map", color = Color.White, fontWeight = FontWeight.Bold)
                             }
@@ -459,7 +459,7 @@ fun LandmarkLocationPreviewCard(
                 Icon(
                     imageVector = Icons.Default.LocationOn,
                     contentDescription = null,
-                    tint = AppleBlue,
+                    tint = LookSeeBlue,
                     modifier = Modifier.size(36.dp).offset(y = (-18).dp)
                 )
             }

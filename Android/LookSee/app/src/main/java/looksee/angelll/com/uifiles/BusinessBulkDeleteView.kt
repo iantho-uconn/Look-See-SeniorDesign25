@@ -114,7 +114,7 @@ fun BusinessBulkDeleteView(
                     TextButton(onClick = onDismiss, enabled = !isDeleting) {
                         Text(
                             text = if (completedResult == null) "Cancel" else "Close",
-                            color = Color(0xFF007AFF),
+                            color = Color(0xFF387DFF),
                             modifier = Modifier.padding(horizontal = 4.dp)
                         )
                     }
@@ -122,7 +122,7 @@ fun BusinessBulkDeleteView(
                 actions = {
                     if (completedResult != null) {
                         TextButton(onClick = onDismiss) {
-                            Text("Done", fontWeight = FontWeight.Bold, color = Color(0xFF007AFF))
+                            Text("Done", fontWeight = FontWeight.Bold, color = Color(0xFF387DFF))
                         }
                     }
                 }

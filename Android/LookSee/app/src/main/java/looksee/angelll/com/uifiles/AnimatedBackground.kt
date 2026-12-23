@@ -60,12 +60,12 @@ fun AnimatedBackground(showLoadingUI: Boolean = false) {
 
         FogLayer(time = t)
 
-        // Skyline container perfectly aligned to the bottom (Rogue white line removed)
+        // Skyline container centered vertically to match iOS loading placement
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(220.dp)
-                .align(Alignment.BottomCenter)
+                .align(Alignment.Center)
         ) {
             SkylineView()
             LandmarkLights(time = t)

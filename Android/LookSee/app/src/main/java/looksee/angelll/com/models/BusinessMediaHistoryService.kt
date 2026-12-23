@@ -11,8 +11,14 @@ sealed class BusinessMediaHistoryServiceError(message: String) : Exception(messa
     data object TokensUnavailable :
         BusinessMediaHistoryServiceError("Cognito tokens were unavailable.")
 
-    class BadStatus(val code: Int, val responseBody: String) :
-        BusinessMediaHistoryServiceError("Media history API error $code: $responseBody")
+    class BadStatus(
+        val code: Int,
+        val responseBody: String,
+        val headers: Map<String, String> = emptyMap(),
+    ) : BusinessMediaHistoryServiceError(
+        LookSeeFailure.http(code, responseBody, "Load upload history", "HISTORY", headers).message
+            ?: "Media history API error $code"
+    )
 
     data object InvalidResponse :
         BusinessMediaHistoryServiceError("The media-history response was invalid.")
@@ -71,6 +77,7 @@ class BusinessMediaHistoryService internal constructor(
             throw BusinessMediaHistoryServiceError.BadStatus(
                 response.statusCode,
                 response.bodyText,
+                response.headers,
             )
         }
         return try {

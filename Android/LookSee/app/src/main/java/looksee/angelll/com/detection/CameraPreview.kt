@@ -1,5 +1,7 @@
 package looksee.angelll.com.detection
 
+import android.graphics.Bitmap
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -90,6 +92,8 @@ internal class CameraSessionCoordinator(
     @Volatile private var camera: Camera? = null
     @Volatile private var closed = false
     @Volatile private var requestedZoom = 1f
+    @Volatile private var lastImageDimensions: IntSize? = null
+    private var reusableBitmap: Bitmap? = null
 
     fun start(
         lifecycleOwner: LifecycleOwner,
@@ -149,10 +153,45 @@ internal class CameraSessionCoordinator(
                                 return@setAnalyzer
                             }
 
+                            var copiedIntoReusable = false
+                            var ownedBitmap: Bitmap? = null
                             try {
-                                val bitmap = image.toBitmap()
+                                val plane = image.planes.firstOrNull()
+                                val width = image.width
+                                val height = image.height
+                                val buffer = plane?.buffer
+                                val bitmap = if (
+                                    image.imageInfo.rotationDegrees == 0 &&
+                                    plane != null &&
+                                    buffer != null &&
+                                    plane.pixelStride == 4 &&
+                                    plane.rowStride == width * 4 &&
+                                    buffer.limit() >= width * height * 4
+                                ) {
+                                    buffer.rewind()
+                                    val target = reusableBitmap?.takeIf {
+                                        !it.isRecycled && it.width == width && it.height == height
+                                    } ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+                                        reusableBitmap = it
+                                    }
+                                    target.copyPixelsFromBuffer(buffer)
+                                    copiedIntoReusable = true
+                                    target
+                                } else {
+                                    image.toBitmap().also { ownedBitmap = it }
+                                }
                                 val cropWidth = bitmap.width
                                 val cropHeight = bitmap.height
+                                val dims = IntSize(cropWidth, cropHeight)
+
+                                if (dims != lastImageDimensions) {
+                                    lastImageDimensions = dims
+                                    mainExecutor.execute {
+                                        if (generation == bindingGeneration.get()) {
+                                            onImageDimensions(dims)
+                                        }
+                                    }
+                                }
 
                                 val frame = DetectorFrame(
                                     width = cropWidth,
@@ -160,25 +199,22 @@ internal class CameraSessionCoordinator(
                                     bitmap = bitmap
                                 )
 
-                                mainExecutor.execute {
-                                    if (generation != bindingGeneration.get()) {
-                                        frameInFlight.set(false)
-                                        bitmap.recycle()
-                                        return@execute
-                                    }
-
-                                    onImageDimensions(IntSize(cropWidth, cropHeight))
-
+                                if (generation != bindingGeneration.get()) {
+                                    frameInFlight.set(false)
+                                    if (!copiedIntoReusable) ownedBitmap?.recycle()
+                                } else {
+                                    val localOwned = ownedBitmap
                                     detectorScope.launch {
                                         try {
                                             detector.process(frame)
                                         } finally {
                                             frameInFlight.set(false)
-                                            bitmap.recycle()
+                                            if (!copiedIntoReusable) localOwned?.recycle()
                                         }
                                     }
                                 }
                             } catch (error: Throwable) {
+                                if (!copiedIntoReusable) ownedBitmap?.recycle()
                                 frameInFlight.set(false)
                                 mainExecutor.execute { onError(error) }
                             } finally {
@@ -213,6 +249,7 @@ internal class CameraSessionCoordinator(
         cameraProvider?.unbindAll()
         camera = null
         frameInFlight.set(false)
+        lastImageDimensions = null
         onImageDimensions(null)
     }
 

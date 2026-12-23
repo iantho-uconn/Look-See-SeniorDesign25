@@ -1,5 +1,7 @@
 package looksee.angelll.com.subscription
 
+import looksee.angelll.com.models.LookSeeFailure
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -105,8 +107,14 @@ fun BusinessSetup(
         when (result) {
             is PaymentSheetResult.Completed -> activateBusiness()
             is PaymentSheetResult.Canceled -> {
+                val orderToCancel = pendingConfirm?.orderId
                 isProcessing = false
                 paymentStatusMessage = "Payment was canceled."
+                if (orderToCancel != null) {
+                    scope.launch {
+                        runCatching { service.cancelPendingCheckout(account.userId, orderToCancel) }
+                    }
+                }
             }
             is PaymentSheetResult.Failed -> {
                 isProcessing = false
@@ -137,10 +145,12 @@ fun BusinessSetup(
                     is CheckoutPreparation.Ready -> {
                         pendingConfirm = pendingConfirm?.copy(
                             subscriptionId = preparation.session.subscriptionId,
+                            orderId = preparation.session.orderId,
                         )
                         presentCheckoutSession(context, paymentSheet, preparation.session)
                     }
-                    CheckoutPreparation.TrialStarted -> {
+                    CheckoutPreparation.TrialStarted,
+                    is CheckoutPreparation.Confirmed -> {
                         paymentStatusMessage = "Trial activated successfully! Updating account…"
                         onBusinessActivated(profile)
                         isProcessing = false
@@ -149,7 +159,12 @@ fun BusinessSetup(
                 }
             } catch (error: Throwable) {
                 isProcessing = false
-                paymentStatusMessage = error.message ?: "Could not prepare checkout."
+                paymentStatusMessage = if (error is CheckoutError || error is LookSeeFailure) {
+                    error.message ?: "Could not prepare checkout."
+                } else {
+                    LookSeeFailure.local(error, "Set up subscription", "BILL-PLAN").message
+                        ?: "Could not prepare checkout."
+                }
             }
         }
     }
@@ -157,7 +172,7 @@ fun BusinessSetup(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color(0xFF0F0F1A)),
     ) {
         // Decorative Glow Blobs
         Box(
@@ -201,7 +216,7 @@ fun BusinessSetup(
             }
 
             Text(
-                "Tell us about your venue before moving to secure checkout.",
+                "Tell us a little bit about your business venue before moving to secure checkout.",
                 color = Color.White.copy(alpha = 0.7f),
                 fontSize = 15.sp,
             )
@@ -240,7 +255,7 @@ fun BusinessSetup(
                     value = contactPhone,
                     onValueChange = { contactPhone = BusinessProfileInput.formatPhone(it) },
                     label = "Contact Phone Number",
-                    placeholder = "(XXX) XXX-XXXX",
+                    placeholder = "10-digit phone number",
                     isProcessing = isProcessing,
                     keyboardType = KeyboardType.Phone,
                     isError = contactPhone.isNotEmpty() && profile.cleanPhoneDigits.length != 10,
@@ -321,11 +336,15 @@ private fun FormTextField(
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = Color(0xFF387DFF),
-                unfocusedBorderColor = Color.White.copy(alpha = 0.1f),
+                unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                disabledBorderColor = Color.White.copy(alpha = 0.2f),
                 focusedContainerColor = Color.White.copy(alpha = 0.05f),
                 unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
+                disabledContainerColor = Color.White.copy(alpha = 0.05f),
                 focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White
+                unfocusedTextColor = Color.White,
+                disabledTextColor = Color.White.copy(alpha = 0.75f),
+                disabledPlaceholderColor = Color.Gray
             ),
             supportingText = supportingText?.let { { Text(it) } },
             shape = RoundedCornerShape(12.dp),

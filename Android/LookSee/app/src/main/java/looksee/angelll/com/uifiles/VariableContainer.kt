@@ -123,6 +123,7 @@ class VariableContainer private constructor() {
     var mapLatitude by mutableStateOf<Double?>(null)
     var mapLongitude by mutableStateOf<Double?>(null)
     var reportedOwnerId by mutableStateOf<String?>(null)
+    var isOwnerPreview by mutableStateOf(false)
 
     private var isUpdatingNearbyLocally = false
 
@@ -378,6 +379,7 @@ class VariableContainer private constructor() {
 
         resetLandmarkDisplay()
 
+        isOwnerPreview = false
         landmarkId = entry.landmarkId
         landmarkClassIndex = entry.classIndex
         landmarkClusterId = clusterId
@@ -436,6 +438,7 @@ class VariableContainer private constructor() {
 
         resetLandmarkDisplay()
 
+        isOwnerPreview = allowInactivePreview
         landmarkId = landmark.landmarkId
         landmarkName = getDisplayName(landmark.landmarkId) ?: landmark.label
         landmarkDescription = landmark.shortDescription.ifEmpty { "No description is available for this landmark." }
@@ -529,5 +532,6 @@ class VariableContainer private constructor() {
         mapLatitude = null
         mapLongitude = null
         reportedOwnerId = null
+        isOwnerPreview = false
     }
 }

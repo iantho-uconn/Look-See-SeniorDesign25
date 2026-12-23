@@ -1,5 +1,7 @@
 package looksee.angelll.com.uifiles
 
+import looksee.angelll.com.ui.theme.LookSeeBlue
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.media.MediaMetadataRetriever
@@ -151,7 +153,7 @@ fun TextScannerSheet(
                         Spacer(modifier = Modifier.height(16.dp))
                         Button(
                             onClick = { cameraPermissionState.launchPermissionRequest() },
-                            colors = ButtonDefaults.buttonColors(containerColor = AppleBlue)
+                            colors = ButtonDefaults.buttonColors(containerColor = LookSeeBlue)
                         ) {
                             Text("Grant Permission", fontWeight = FontWeight.Bold)
                         }
@@ -399,7 +401,7 @@ private fun TextScannerCameraView(onTextTapped: (String) -> Unit) {
                 val isSelected = (currentZoom in (zoomLevel - 0.4f)..(zoomLevel + 0.4f))
                 Text(
                     text = "${zoomLevel.toInt()}x",
-                    color = if (isSelected) AppleBlue else Color.White,
+                    color = if (isSelected) LookSeeBlue else Color.White,
                     fontSize = 14.sp,
                     fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
                     modifier = Modifier.clickable {
@@ -600,17 +602,26 @@ fun LandmarkRecordScreen(
         }
 
         coroutineScope.launch {
-            val lat = extractedLatitude ?: (locationState as? LookSeeLocationState.Ready)?.fix?.latitude ?: 0.0
-            val lon = extractedLongitude ?: (locationState as? LookSeeLocationState.Ready)?.fix?.longitude ?: 0.0
+            val currentFix = (locationState as? LookSeeLocationState.Ready)?.fix
+            val lat = extractedLatitude ?: currentFix?.latitude ?: 0.0
+            val lon = extractedLongitude ?: currentFix?.longitude ?: 0.0
+            val pinMatchesFix = currentFix != null &&
+                (extractedLatitude == null || extractedLatitude == currentFix.latitude) &&
+                (extractedLongitude == null || extractedLongitude == currentFix.longitude)
+            val alt = if (pinMatchesFix) currentFix.altitudeMeters else null
+            val vAcc = if (pinMatchesFix) currentFix.verticalAccuracyMeters else null
             val idToSave = businessLandmarkId ?: "landmark_${UUID.randomUUID().toString().replace("-", "").take(8)}"
             val offlineManager = OfflineMediaManager.shared(context)
 
             if (archivedMedia != null) {
-                offlineManager.updateDraft(archivedMedia, labelText, shortDescription, null)
+                offlineManager.updateDraft(archivedMedia, labelText, shortDescription, null, lat, lon)
             } else {
                 if (pickedVideoUris.isNotEmpty()) {
                     val file = File(pickedVideoUris.first().path ?: "")
-                    offlineManager.archiveVideo(file, lat, lon, idToSave, labelText, shortDescription, "", capturedNegativeVideo?.file, false)
+                    offlineManager.archiveVideo(
+                        file, lat, lon, idToSave, labelText, shortDescription, "",
+                        capturedNegativeVideo?.file, false, alt, vAcc
+                    )
                 }
                 if (existingLandmarkId == null) {
                     vm.tokenBalance -= 1
@@ -733,7 +744,7 @@ fun LandmarkRecordScreen(
                         } else {
                             Surface(modifier = Modifier.padding(16.dp).fillMaxWidth(), color = Color(0xFF1C1C1E), shape = RoundedCornerShape(16.dp)) {
                                 Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                    Icon(Icons.Default.NearMe, contentDescription = null, tint = AppleBlue)
+                                    Icon(Icons.Default.NearMe, contentDescription = null, tint = LookSeeBlue)
                                     Text("Requesting location...", fontSize = 15.sp, color = Color.Gray)
                                 }
                             }
@@ -841,7 +852,7 @@ fun LandmarkRecordScreen(
                                                 .align(Alignment.BottomEnd)
                                                 .padding(8.dp)
                                                 .size(36.dp)
-                                                .background(AppleBlue, CircleShape)
+                                                .background(LookSeeBlue, CircleShape)
                                                 .clickable {
                                                     focusManager.clearFocus()
                                                     keyboardController?.hide()
@@ -900,7 +911,7 @@ fun LandmarkRecordScreen(
                             Button(
                                 onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); startFullSubmission() },
                                 modifier = Modifier.weight(1f).height(60.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = if (canUpload) AppleBlue else Color(0xFF2C2C2E)),
+                                colors = ButtonDefaults.buttonColors(containerColor = if (canUpload) LookSeeBlue else Color(0xFF2C2C2E)),
                                 shape = RoundedCornerShape(16.dp),
                                 enabled = canUpload
                             ) {
@@ -959,7 +970,7 @@ fun LandmarkRecordScreen(
                                 },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                             ) {
-                                Text("Done", color = AppleBlue, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text("Done", color = LookSeeBlue, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1042,7 +1053,7 @@ fun LandmarkRecordScreen(
             userLongitude = fix?.longitude,
             mode = LandmarkLocationPickerMode.UPLOAD,
             navigationTitle = "Confirm Location",
-            confirmButtonTitle = "Save Location",
+            confirmButtonTitle = "Confirm Location",
             isSaving = false,
             saveErrorMessage = null,
             onConfirm = { lat, lon, _ ->

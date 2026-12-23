@@ -36,6 +36,20 @@ class LookSeeFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         super.onMessageReceived(remoteMessage)
+        val notificationType = remoteMessage.data[EXTRA_NOTIFICATION_TYPE]
+        val landmarkId = remoteMessage.data[EXTRA_LANDMARK_ID]
+
+        if (notificationType in MODERATION_AND_DUPLICATE_TYPES) {
+            val broadcast = Intent(ACTION_MODERATION_PUSH_RECEIVED).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_NOTIFICATION_TYPE, notificationType)
+                if (!landmarkId.isNullOrBlank()) {
+                    putExtra(EXTRA_LANDMARK_ID, landmarkId)
+                }
+            }
+            sendBroadcast(broadcast)
+        }
+
         val title = remoteMessage.notification?.title
             ?: remoteMessage.data["title"]
             ?: "LookSee"
@@ -43,10 +57,15 @@ class LookSeeFirebaseMessagingService : FirebaseMessagingService() {
             ?: remoteMessage.data["body"]
             ?: return
 
-        showNotification(title, body)
+        showNotification(title, body, notificationType, landmarkId)
     }
 
-    private fun showNotification(title: String, body: String) {
+    private fun showNotification(
+        title: String,
+        body: String,
+        notificationType: String? = null,
+        landmarkId: String? = null,
+    ) {
         ensureNotificationChannel(applicationContext)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -57,11 +76,14 @@ class LookSeeFirebaseMessagingService : FirebaseMessagingService() {
         }
 
         val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (!notificationType.isNullOrBlank()) putExtra(EXTRA_NOTIFICATION_TYPE, notificationType)
+            if (!landmarkId.isNullOrBlank()) putExtra(EXTRA_LANDMARK_ID, landmarkId)
         }
+        val requestCode = (System.currentTimeMillis() and 0xFFFFFF).toInt()
         val pendingIntent = PendingIntent.getActivity(
             this,
-            0,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -85,6 +107,43 @@ class LookSeeFirebaseMessagingService : FirebaseMessagingService() {
         private const val KEY_CACHED_TOKEN = "LookSee_CachedFCMDeviceToken"
         const val CHANNEL_ID = "looksee_push_notifications"
         private const val PUSH_TOKEN_URL = "https://d11vl3v9w133rh.cloudfront.net/users/push-token"
+        const val ACTION_MODERATION_PUSH_RECEIVED = "looksee.action.MODERATION_PUSH_RECEIVED"
+        const val ACTION_MODERATION_PUSH_TAPPED = "looksee.action.MODERATION_PUSH_TAPPED"
+        const val ACTION_DUPLICATE_WARNING_PUSH_TAPPED = "looksee.action.DUPLICATE_WARNING_PUSH_TAPPED"
+        const val EXTRA_NOTIFICATION_TYPE = "notificationType"
+        const val EXTRA_LANDMARK_ID = "landmarkId"
+
+        private val MODERATION_TYPES = setOf("LANDMARK_REJECTED", "APPEAL_APPROVED", "APPEAL_DENIED")
+        private val MODERATION_AND_DUPLICATE_TYPES = MODERATION_TYPES + "DUPLICATE_WARNING"
+
+        @Volatile
+        var pendingDuplicateWarningLandmarkId: String? = null
+
+        @Volatile
+        var pendingModerationNavigation: Boolean = false
+
+        @Volatile
+        var isBusinessLandmarksVisible: Boolean = false
+
+        fun handleNotificationIntent(context: Context, intent: Intent?) {
+            val type = intent?.getStringExtra(EXTRA_NOTIFICATION_TYPE) ?: return
+            val landmarkId = intent.getStringExtra(EXTRA_LANDMARK_ID)
+            if (type == "DUPLICATE_WARNING") {
+                pendingDuplicateWarningLandmarkId = landmarkId
+                val tapIntent = Intent(ACTION_DUPLICATE_WARNING_PUSH_TAPPED).apply {
+                    setPackage(context.packageName)
+                    if (!landmarkId.isNullOrBlank()) putExtra(EXTRA_LANDMARK_ID, landmarkId)
+                }
+                context.sendBroadcast(tapIntent)
+            } else if (type in MODERATION_TYPES) {
+                pendingModerationNavigation = true
+                val tapIntent = Intent(ACTION_MODERATION_PUSH_TAPPED).apply {
+                    setPackage(context.packageName)
+                    if (!landmarkId.isNullOrBlank()) putExtra(EXTRA_LANDMARK_ID, landmarkId)
+                }
+                context.sendBroadcast(tapIntent)
+            }
+        }
 
         fun ensureNotificationChannel(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return

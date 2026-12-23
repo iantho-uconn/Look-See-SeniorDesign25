@@ -42,6 +42,7 @@ import com.stripe.android.paymentsheet.PaymentSheet
 import com.stripe.android.paymentsheet.PaymentSheetResult
 import kotlinx.coroutines.delay
 import java.util.UUID
+import looksee.angelll.com.models.LookSeeFailure
 
 /** Generic Stripe PaymentSheet screen translated from StripeCheckoutView.swift. */
 @Composable
@@ -80,14 +81,24 @@ fun StripeCheckoutView(
         errorMessage = null
         try {
             when (val preparation = service.prepare(request)) {
-                is CheckoutPreparation.Ready -> session = preparation.session
-                CheckoutPreparation.TrialStarted -> {
+                is CheckoutPreparation.Ready -> {
+                    session = preparation.session
+                    paymentProcessing = true
+                    presentCheckoutSession(context, paymentSheet, preparation.session)
+                }
+                CheckoutPreparation.TrialStarted,
+                is CheckoutPreparation.Confirmed -> {
                     paymentSuccess = true
                     onPaymentCompleted()
                 }
             }
         } catch (error: Throwable) {
-            errorMessage = error.message ?: "Could not load the secure checkout."
+            errorMessage = if (error is CheckoutError || error is LookSeeFailure) {
+                error.message ?: "Could not load the secure checkout."
+            } else {
+                LookSeeFailure.local(error, "Set up checkout", "BILL-SETUP").message
+                    ?: "Could not load the secure checkout."
+            }
         } finally {
             isLoading = false
         }
@@ -269,6 +280,7 @@ data class CheckoutSession(
     val ephemeralKeySecret: String,
     val publishableKey: String,
     val subscriptionId: String? = null,
+    val orderId: String? = null,
 ) {
     val isSetupIntent: Boolean
         get() = clientSecret.startsWith("seti_")
@@ -277,17 +289,32 @@ data class CheckoutSession(
 sealed interface CheckoutPreparation {
     data class Ready(val session: CheckoutSession) : CheckoutPreparation
     data object TrialStarted : CheckoutPreparation
+    data class Confirmed(val orderId: String? = null) : CheckoutPreparation
+}
+
+sealed interface OrderCheckResult {
+    data class Confirmed(
+        val activePlanCents: Int? = null,
+        val activePlanYears: Int? = null,
+        val isFreeTrial: Boolean? = null,
+    ) : OrderCheckResult
+    data class Rejected(val message: String) : OrderCheckResult
+    data object Pending : OrderCheckResult
 }
 
 sealed class CheckoutError(message: String) : Exception(message) {
-    data class Backend(val statusCode: Int, val responseBody: String) :
-        CheckoutError(
-            if (statusCode == 409 && responseBody.contains("pending", ignoreCase = true)) {
-                "A previous checkout is still pending. Please try again in a moment."
-            } else {
-                "Checkout failed with HTTP $statusCode"
-            }
-        )
+    data class Backend(
+        val statusCode: Int,
+        val responseBody: String,
+        val headers: Map<String, String> = emptyMap(),
+    ) : CheckoutError(
+        if (statusCode == 409 && responseBody.contains("pending", ignoreCase = true)) {
+            "A previous checkout is still pending. Please try again in a moment."
+        } else {
+            LookSeeFailure.http(statusCode, responseBody, "Set up checkout", "BILL-SETUP", headers).message
+                ?: "Checkout failed with HTTP $statusCode"
+        }
+    )
 
     data class Stripe(val detail: String) : CheckoutError("Stripe error: $detail")
     class InvalidResponse : CheckoutError("The checkout service returned an invalid response.")
@@ -326,6 +353,7 @@ class CheckoutService internal constructor(
         validate(response)
         val body = decode(response.bodyText)
         body.error?.takeIf(String::isNotBlank)?.let { throw CheckoutError.Stripe(it) }
+        if (body.confirmed == true) return CheckoutPreparation.Confirmed(orderId = body.orderId)
         if (body.setupIntent == "trial_started") return CheckoutPreparation.TrialStarted
 
         return CheckoutPreparation.Ready(
@@ -339,6 +367,7 @@ class CheckoutService internal constructor(
                 publishableKey = body.publishableKey?.takeIf(String::isNotBlank)
                     ?: throw CheckoutError.InvalidResponse(),
                 subscriptionId = body.subscriptionId,
+                orderId = body.orderId,
             ),
         )
     }
@@ -369,6 +398,53 @@ class CheckoutService internal constructor(
         return false
     }
 
+    suspend fun waitForOrderConfirmation(
+        orderId: String,
+        maxAttempts: Int = 10,
+        delayMillis: Long = 1_000L,
+    ): OrderCheckResult {
+        if (orderId.isBlank()) return OrderCheckResult.Pending
+        val requestBody = mapOf(
+            "purchaseType" to "check_order",
+            "orderId" to orderId,
+        )
+        for (attempt in 0 until maxAttempts) {
+            try {
+                val response = httpClient.execute(
+                    BusinessHttpRequest(
+                        method = "POST",
+                        url = "$LOOKSEE_API_BASE_URL/checkout",
+                        headers = fetchAuthHeaders(),
+                        body = gson.toJson(requestBody).toByteArray(Charsets.UTF_8),
+                        contentType = "application/json",
+                        timeoutMillis = 20_000,
+                    ),
+                )
+                if (response.statusCode == 200) {
+                    val status = runCatching {
+                        gson.fromJson(response.bodyText, OrderCheckResponse::class.java)
+                    }.getOrNull()
+                    if (status?.rejected == true) {
+                        val msg = status.error?.takeIf(String::isNotBlank)
+                            ?: "Free trial already used with this card or email."
+                        return OrderCheckResult.Rejected(msg)
+                    }
+                    if (status?.confirmed == true) {
+                        return OrderCheckResult.Confirmed(
+                            activePlanCents = status.activePlanCents,
+                            activePlanYears = status.activePlanYears,
+                            isFreeTrial = status.isFreeTrial,
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                // Ignore transient polling errors
+            }
+            if (attempt < maxAttempts - 1) delay(delayMillis)
+        }
+        return OrderCheckResult.Pending
+    }
+
     suspend fun cancelPendingCheckout(userId: String, orderId: String): Boolean {
         val requestBody = mapOf(
             "purchaseType" to "cancel_pending_checkout",
@@ -394,7 +470,7 @@ class CheckoutService internal constructor(
 
     private fun validate(response: BusinessHttpResponse) {
         if (response.statusCode !in 200..299) {
-            throw CheckoutError.Backend(response.statusCode, response.bodyText)
+            throw CheckoutError.Backend(response.statusCode, response.bodyText, response.headers)
         }
     }
 
@@ -413,7 +489,18 @@ private data class CheckoutResponse(
     val ephemeralKey: String? = null,
     val publishableKey: String? = null,
     val subscriptionId: String? = null,
+    val orderId: String? = null,
+    val confirmed: Boolean? = null,
     val error: String? = null,
+)
+
+private data class OrderCheckResponse(
+    val confirmed: Boolean? = null,
+    val rejected: Boolean? = null,
+    val error: String? = null,
+    val activePlanCents: Int? = null,
+    val activePlanYears: Int? = null,
+    val isFreeTrial: Boolean? = null,
 )
 
 // --- StripePaymentSupport.kt ---

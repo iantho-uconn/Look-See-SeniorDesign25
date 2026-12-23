@@ -137,4 +137,40 @@ class BusinessLandmarkServiceTest {
         assertTrue(body.contains("\"negativeIds\":[\"negative-1\"]"))
         assertTrue(body.contains("\"forceRetry\":true"))
     }
+
+    @Test
+    fun dismissDuplicateWarningSendsPatchAndClearsWarning(): Unit = runBlocking {
+        val http = RecordingBusinessHttpClient(
+            jsonResponse(
+                """{"ok":true,"item":{"landmarkId":"l1","label":"Guitar","duplicateWarningLandmarkId":"l0","duplicateWarningLabel":"Coco Guitar","duplicateWarningDismissed":true}}""",
+            ),
+        )
+        val service = BusinessLandmarkService(fixedToken(), http)
+
+        val updated = service.dismissDuplicateWarning("l1")
+        val body = http.requests.single().body!!.toString(Charsets.UTF_8)
+
+        assertTrue(body.contains("\"duplicateWarningDismissed\":true"))
+        assertFalse(updated.hasActiveDuplicateWarning)
+        assertEquals("Coco Guitar", updated.duplicateWarningDisplayLabel)
+    }
+
+    @Test
+    fun submitLandmarkAppealPostsToAppealEndpoint(): Unit = runBlocking {
+        val http = RecordingBusinessHttpClient(
+            jsonResponse(
+                """{"ok":true,"landmarkId":"l1","status":"APPEAL_PENDING","appealStatus":"PENDING","ticketId":"T-42","tokenHoldStatus":"HELD"}""",
+            ),
+        )
+        val service = BusinessLandmarkService(fixedToken(), http)
+
+        val res = service.submitLandmarkAppeal("l1", "Different storefront entrance")
+        val req = http.requests.single()
+
+        assertTrue(res.ok)
+        assertEquals("POST", req.method)
+        assertTrue(req.url.endsWith("/business/landmarks/l1/appeal"))
+        assertEquals("APPEAL_PENDING", res.status)
+        assertEquals("T-42", res.ticketId)
+    }
 }

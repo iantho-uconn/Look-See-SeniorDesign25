@@ -1,6 +1,7 @@
 package looksee.angelll.com.models
 
 import com.google.gson.annotations.SerializedName
+import java.util.UUID
 
 /** The media categories accepted by the submissions API. */
 enum class MediaKind {
@@ -28,6 +29,7 @@ data class InitSubmissionRequest(
     val mediaKind: MediaKind,
     val filename: String,
     val contentType: String,
+    val nonce: String = UUID.randomUUID().toString(),
 )
 
 data class S3PresignedPost(
@@ -59,6 +61,9 @@ data class CompleteSubmissionRequest(
     val longitude: Double?,
     val horizontalAccuracy: Double?,
     val thumbnailS3Key: String? = null,
+    val altitude: Double? = null,
+    val verticalAccuracy: Double? = null,
+    val nonce: String = UUID.randomUUID().toString(),
 )
 
 /** Local result returned after a positive submission completes. */

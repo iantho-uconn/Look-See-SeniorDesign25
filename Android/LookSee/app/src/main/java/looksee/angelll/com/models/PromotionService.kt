@@ -41,7 +41,11 @@ private data class PromotionMutationRequest(
 class PromotionServiceException(
     val statusCode: Int,
     val responseBody: String,
-) : Exception("Promotion API error $statusCode: $responseBody")
+    val headers: Map<String, String> = emptyMap(),
+) : Exception(
+    LookSeeFailure.http(statusCode, responseBody, "Manage promotions", "PROMO-LOAD", headers).message
+        ?: "Promotion API error $statusCode"
+)
 
 /** Legacy/public promotion API retained separately from BusinessPromotionService. */
 class PromotionService internal constructor(
@@ -74,8 +78,11 @@ class PromotionService internal constructor(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            _errorMessage.value = "Failed to load promotions: " +
-                (error.message ?: "Unknown error")
+            _errorMessage.value = if (error is PromotionServiceException) {
+                error.message
+            } else {
+                LookSeeFailure.local(error, "Load promotions", "PROMO-LOAD").message
+            }
         } finally {
             _isLoading.value = false
         }

@@ -30,7 +30,11 @@ data class ActivePromotion(
 class ActivePromotionServiceException(
     val statusCode: Int,
     val responseBody: String,
-) : Exception("Active promotion API error $statusCode: $responseBody")
+    val headers: Map<String, String> = emptyMap(),
+) : Exception(
+    LookSeeFailure.http(statusCode, responseBody, "Load promotion", "OFFER", headers).message
+        ?: "Active promotion API error $statusCode"
+)
 
 class ActivePromotionService internal constructor(
     private val httpClient: BusinessHttpClient,
@@ -53,7 +57,7 @@ class ActivePromotionService internal constructor(
             ),
         )
         if (response.statusCode !in 200..299) {
-            throw ActivePromotionServiceException(response.statusCode, response.bodyText)
+            throw ActivePromotionServiceException(response.statusCode, response.bodyText, response.headers)
         }
         return gson.fromJson(response.bodyText, ActivePromotionResponse::class.java)?.items
             ?: emptyList()

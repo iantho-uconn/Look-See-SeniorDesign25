@@ -98,7 +98,7 @@ fun MerchantCardView() {
 
             // MARK: - Logo & Business Info
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val logoUrl = vm.merchantLogoUrl.trim()
+                val logoUrl = vm.merchantLogoUrl.trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
                 if (logoUrl.isEmpty()) {
                     Box(modifier = Modifier.size(52.dp).background(Color.White.copy(alpha = 0.10f), CircleShape), contentAlignment = Alignment.Center) {
                         Icon(Icons.Default.Storefront, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
@@ -171,7 +171,7 @@ fun MerchantCardView() {
                         if (!urlStr.lowercase().startsWith("http")) urlStr = "https://$urlStr"
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlStr))
                         context.startActivity(intent)
-                    }) { Text("Visit Website", color = Color.Blue) }
+                    }) { Text("Visit Website", color = Color(0xFF387DFF)) }
                 },
                 dismissButton = {
                     TextButton(onClick = { showWebsiteAlert = false }) { Text("Cancel", color = Color.Gray) }
@@ -237,7 +237,7 @@ fun MerchantCard(
                         context.startActivity(intent)
                     }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.Phone, contentDescription = null, tint = Color.Green, modifier = Modifier.size(16.dp))
-                        Text(phone, fontSize = 14.sp, color = Color.Blue, textDecoration = TextDecoration.Underline)
+                        Text(phone, fontSize = 14.sp, color = Color(0xFF387DFF), textDecoration = TextDecoration.Underline)
                     }
                 }
 
@@ -246,8 +246,8 @@ fun MerchantCard(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         showWebsiteAlert = true
                     }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Public, contentDescription = null, tint = Color.Blue, modifier = Modifier.size(16.dp))
-                        Text(website, fontSize = 14.sp, color = Color.Blue, textDecoration = TextDecoration.Underline)
+                        Icon(Icons.Default.Public, contentDescription = null, tint = Color(0xFF387DFF), modifier = Modifier.size(16.dp))
+                        Text(website, fontSize = 14.sp, color = Color(0xFF387DFF), textDecoration = TextDecoration.Underline)
                     }
                 }
 
@@ -259,7 +259,7 @@ fun MerchantCard(
                         context.startActivity(intent)
                     }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.LocationOn, contentDescription = null, tint = Color.Red, modifier = Modifier.size(16.dp))
-                        Text(address, fontSize = 14.sp, color = Color.Blue, textDecoration = TextDecoration.Underline)
+                        Text(address, fontSize = 14.sp, color = Color(0xFF387DFF), textDecoration = TextDecoration.Underline)
                     }
                 }
             }
@@ -278,7 +278,7 @@ fun MerchantCard(
                     if (!urlStr.lowercase().startsWith("http")) urlStr = "https://$urlStr"
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlStr))
                     context.startActivity(intent)
-                }) { Text("Visit Website", color = Color.Blue) }
+                }) { Text("Visit Website", color = Color(0xFF387DFF)) }
             },
             dismissButton = {
                 TextButton(onClick = { showWebsiteAlert = false }) { Text("Cancel", color = Color.Gray) }
@@ -292,11 +292,14 @@ fun MerchantCard(
 
 private fun loadRemoteLogoBitmap(rawUrl: String): Bitmap? {
     val trimmed = rawUrl.trim()
-    if (trimmed.isEmpty()) return null
-    val normalized = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
-        trimmed
+    if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return null
+    val rewritten = trimmed
+        .replace("looksee-app-uploads.s3.us-east-1.amazonaws.com", "d1fjsmhmay9z6x.cloudfront.net")
+        .replace("looksee-app-uploads.s3.amazonaws.com", "d1fjsmhmay9z6x.cloudfront.net")
+    val normalized = if (rewritten.startsWith("http://", true) || rewritten.startsWith("https://", true)) {
+        rewritten
     } else {
-        "https://$trimmed"
+        "https://$rewritten"
     }
 
     MerchantLogoMemoryCache.get(normalized)?.let { return it }

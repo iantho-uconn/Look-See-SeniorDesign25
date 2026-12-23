@@ -78,27 +78,36 @@ data class Detection(
     fun displayLabel(
         store: LandmarkManifestStore = LandmarkManifestStore.shared,
     ): String {
-        return VariableContainer.getDisplayName(id) ?: displayLabelOverride ?: landmarkEntry(store)?.label ?: "Class $classIndex"
+        val landmarkId = landmarkEntry(store)?.landmarkId
+        return landmarkId?.let { VariableContainer.getDisplayName(it) }?.takeIf { it.isNotEmpty() } ?: displayLabelOverride ?: landmarkEntry(store)?.label ?: "Class $classIndex"
     }
 }
 
 class DetectionTracker(
     private val maxCoastFrames: Int = Detector.MAX_COAST_FRAMES,
     private val coastConfidenceDecay: Float = Detector.COAST_CONFIDENCE_DECAY,
+    private val maxCoastMillis: Long = Detector.MAX_COAST_MILLIS,
 ) {
     var lastDetection: Detection? = null
         private set
     private var framesSinceLastSeen = 0
+    private var lastSeenAtMillis = 0L
 
     init {
         require(maxCoastFrames >= 0)
         require(coastConfidenceDecay in 0f..1f)
+        require(maxCoastMillis >= 0L)
     }
 
     @Synchronized
-    fun update(newDetection: Detection?, alpha: Float = Detector.TRACKING_SMOOTHING_ALPHA): Detection? {
+    fun update(
+        newDetection: Detection?,
+        alpha: Float = Detector.TRACKING_SMOOTHING_ALPHA,
+        nowMillis: Long = System.nanoTime() / 1_000_000L,
+    ): Detection? {
         if (newDetection != null) {
             framesSinceLastSeen = 0
+            lastSeenAtMillis = nowMillis
             val previous = lastDetection
             val smoothed = if (previous == null || !sameTrack(previous, newDetection)) {
                 newDetection
@@ -119,7 +128,8 @@ class DetectionTracker(
 
         framesSinceLastSeen += 1
         val previous = lastDetection
-        return if (previous != null && framesSinceLastSeen < maxCoastFrames) {
+        val elapsedMillis = if (lastSeenAtMillis > 0L) (nowMillis - lastSeenAtMillis).coerceAtLeast(0L) else 0L
+        return if (previous != null && framesSinceLastSeen < maxCoastFrames && elapsedMillis <= maxCoastMillis) {
             previous.copy(confidence = previous.confidence * coastConfidenceDecay).also {
                 lastDetection = it
             }
@@ -133,6 +143,7 @@ class DetectionTracker(
     fun reset() {
         lastDetection = null
         framesSinceLastSeen = 0
+        lastSeenAtMillis = 0L
     }
 
     private fun ema(previous: Float, current: Float, alpha: Float): Float = previous + alpha * (current - previous)
@@ -199,6 +210,7 @@ class Detector internal constructor(
 
     private val trackers = mutableMapOf<String, DetectionTracker>()
     private val notificationCooldowns = mutableMapOf<String, Long>()
+    @Volatile private var lastPerfLogAtMillis = 0L
 
     private val _detections = MutableStateFlow<List<Detection>>(emptyList())
     val detections: StateFlow<List<Detection>> = _detections.asStateFlow()
@@ -348,15 +360,25 @@ class Detector internal constructor(
                     inputWidth = loaded.model.inputWidth,
                     inputHeight = loaded.model.inputHeight,
                 )
+                val afterLetterbox = System.nanoTime()
                 val output = loaded.model.infer(prepared.normalizedRgb)
+                val afterInfer = System.nanoTime()
+                val eventNow = nowMillis()
                 publishOutput(
                     output = output,
                     metadata = prepared.letterbox,
                     loaded = loaded,
-                    eventTimeMillis = nowMillis(),
+                    eventTimeMillis = eventNow,
                 )
-
-                _lastInferenceMs.value = (System.nanoTime() - startedAt) / NANOS_PER_MILLISECOND
+                val finishedAt = System.nanoTime()
+                val totalMs = (finishedAt - startedAt) / NANOS_PER_MILLISECOND
+                _lastInferenceMs.value = totalMs
+                if (eventNow - lastPerfLogAtMillis >= 1_000L) {
+                    lastPerfLogAtMillis = eventNow
+                    val prepMs = (afterLetterbox - startedAt) / NANOS_PER_MILLISECOND
+                    val inferMs = (afterInfer - afterLetterbox) / NANOS_PER_MILLISECOND
+                    Log.d("LOOKSEE_PERF", "prep=${"%.1f".format(prepMs)}ms infer=${"%.1f".format(inferMs)}ms total=${"%.1f".format(totalMs)}ms dets=${_detections.value.size} img=${frame.width}x${frame.height}")
+                }
             }
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
@@ -442,7 +464,7 @@ class Detector internal constructor(
         }
         val activeOnly = parsed.filterNot { isDetectionInactive(it, loaded.manifest) }
         val nearby = proximityFilter(activeOnly, loaded.manifest)
-        val tracked = finalizeTracking(nearby, loaded.manifest)
+        val tracked = finalizeTracking(nearby, loaded.manifest, eventTimeMillis)
         val strongest = tracked.maxByOrNull(Detection::confidence)
 
         _detections.value = if (_hideBoundingBoxes.value) emptyList() else tracked
@@ -661,7 +683,8 @@ class Detector internal constructor(
 
     private fun finalizeTracking(
         detections: List<Detection>,
-        manifest: ClusterLandmarkManifest?
+        manifest: ClusterLandmarkManifest?,
+        eventTimeMillis: Long = nowMillis(),
     ): List<Detection> = synchronized(engineLock) {
         val strongestByTrack = mutableMapOf<String, Detection>()
         detections.forEach { detection ->
@@ -670,20 +693,37 @@ class Detector internal constructor(
             if (current == null || detection.confidence > current.confidence) strongestByTrack[key] = detection
         }
 
-        val activeKeys = strongestByTrack.keys
-        val results = strongestByTrack.mapNotNullTo(mutableListOf()) { (key, detection) ->
-            trackers.getOrPut(key) { DetectionTracker() }.update(detection, trackingAlpha)
+        // Suppress duplicate same-label boxes or heavily overlapping boxes across classes
+        val dedupedByTrack = mutableMapOf<String, Detection>()
+        val acceptedLabels = mutableSetOf<String>()
+        strongestByTrack.entries
+            .sortedByDescending { it.value.confidence }
+            .forEach { (key, detection) ->
+                val label = detection.displayLabel(manifestStore).trim().lowercase()
+                val overlapsAccepted = dedupedByTrack.values.any { accepted ->
+                    calculateIoU(accepted.bbox, detection.bbox) > 0.70f
+                }
+                if (label !in acceptedLabels && !overlapsAccepted) {
+                    dedupedByTrack[key] = detection
+                    acceptedLabels.add(label)
+                }
+            }
+
+        val activeKeys = dedupedByTrack.keys
+        val results = dedupedByTrack.mapNotNullTo(mutableListOf()) { (key, detection) ->
+            trackers.getOrPut(key) { DetectionTracker() }.update(detection, trackingAlpha, eventTimeMillis)
         }
 
         val lostKeys = trackers.keys.filterNot(activeKeys::contains)
         lostKeys.forEach { key ->
             val tracker = trackers[key]
             val previous = tracker?.lastDetection
-            if (previous != null && isDetectionInactive(previous, manifest)) {
+            val previousLabel = previous?.displayLabel(manifestStore)?.trim()?.lowercase()
+            if (previous != null && (isDetectionInactive(previous, manifest) || (previousLabel != null && previousLabel in acceptedLabels))) {
                 tracker.reset()
                 trackers.remove(key)
             } else {
-                val coasted = tracker?.update(null, trackingAlpha)
+                val coasted = tracker?.update(null, trackingAlpha, eventTimeMillis)
                 if (coasted != null && !isDetectionInactive(coasted, manifest)) {
                     results += coasted
                 } else {
@@ -710,8 +750,9 @@ class Detector internal constructor(
         const val DEFAULT_TRACKING_THRESHOLD_MULTIPLIER = 0.35f
 
         const val TRACKING_SMOOTHING_ALPHA = 0.85f
-        const val MAX_COAST_FRAMES = 5
-        const val COAST_CONFIDENCE_DECAY = 0.85f
+        const val MAX_COAST_FRAMES = 3
+        const val MAX_COAST_MILLIS = 180L
+        const val COAST_CONFIDENCE_DECAY = 0.80f
 
         const val MODEL_OUTPUT_FLOOR = 0.05f
         const val IOU_THRESHOLD = 0.45f
@@ -737,6 +778,9 @@ class Detector internal constructor(
                 ).also { sharedInstance = it }
             }
 
+        private val byteToFloat = FloatArray(256) { it / 255f }
+        private val cachedMatrix = Matrix()
+        private val cachedPaint = Paint(Paint.FILTER_BITMAP_FLAG)
         private var cachedFloatArray: FloatArray? = null
         private var cachedBitmap: Bitmap? = null
         private var cachedCanvas: Canvas? = null
@@ -772,18 +816,20 @@ class Detector internal constructor(
             val normalizedRgb = cachedFloatArray!!
 
             canvas.drawColor(Color.BLACK)
-            val matrix = Matrix()
-            matrix.postScale(scale, scale)
-            matrix.postTranslate(padX, padY)
-            canvas.drawBitmap(frame.bitmap, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
+            cachedMatrix.reset()
+            cachedMatrix.postScale(scale, scale)
+            cachedMatrix.postTranslate(padX, padY)
+            canvas.drawBitmap(frame.bitmap, cachedMatrix, cachedPaint)
 
             letterboxBitmap.getPixels(intValues, 0, inputWidth, 0, 0, inputWidth, inputHeight)
 
             var floatIdx = 0
-            for (pixel in intValues) {
-                normalizedRgb[floatIdx++] = ((pixel shr 16) and 0xFF) / 255f
-                normalizedRgb[floatIdx++] = ((pixel shr 8) and 0xFF) / 255f
-                normalizedRgb[floatIdx++] = (pixel and 0xFF) / 255f
+            val lut = byteToFloat
+            for (i in 0 until requiredSize) {
+                val pixel = intValues[i]
+                normalizedRgb[floatIdx++] = lut[(pixel shr 16) and 0xFF]
+                normalizedRgb[floatIdx++] = lut[(pixel shr 8) and 0xFF]
+                normalizedRgb[floatIdx++] = lut[pixel and 0xFF]
             }
 
             return PreparedDetectorFrame(
@@ -819,11 +865,12 @@ class LiteRtDetectorModelFactory : DetectorModelFactory {
         }
 
         val finalInterpreter = interpreter ?: Interpreter(release.modelFile, Interpreter.Options().apply {
-            val maxCores = Runtime.getRuntime().availableProcessors()
-            setNumThreads(maxCores)
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+            setNumThreads(threads)
             setUseXNNPACK(true)
         }).also {
-            Log.e("LOOKSEE_DEBUG", "🐢 TFLite running on CPU (XNNPACK) using ${Runtime.getRuntime().availableProcessors()} cores.")
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+            Log.e("LOOKSEE_DEBUG", "🐢 TFLite running on CPU (XNNPACK) using $threads threads.")
         }
 
         return LiteRtDetectorModel(finalInterpreter)
@@ -869,10 +916,26 @@ private class LiteRtDetectorModel(
         require(inputWidth == Detector.INPUT_WIDTH && inputHeight == Detector.INPUT_HEIGHT)
     }
 
-    private val imageByteBuffer = ByteBuffer.allocateDirect(inputWidth * inputHeight * 3 * Float.SIZE_BYTES).order(ByteOrder.nativeOrder())
-    private val preallocatedOutputBuffers = (0 until interpreter.outputTensorCount).map { i ->
-        ByteBuffer.allocateDirect(interpreter.getOutputTensor(i).numBytes()).order(ByteOrder.nativeOrder())
+    private val pixelCount = inputWidth * inputHeight
+    private val imageByteBuffer = ByteBuffer.allocateDirect(pixelCount * 3 * Float.SIZE_BYTES).order(ByteOrder.nativeOrder())
+    private val imageFloatBuffer = imageByteBuffer.asFloatBuffer()
+    private val nchwBuffer = if (isNhwc) null else FloatArray(pixelCount * 3)
+    private val outputTensors = (0 until interpreter.outputTensorCount).map(interpreter::getOutputTensor)
+    private val outputShapes = outputTensors.map { it.shape() }
+    private val rawIndex = outputShapes.indexOfFirst { it.size == 3 && (it[1] > 1000 || it[2] > 1000) }
+    private val confidenceIndex = outputTensors.indexOfFirst { it.name().contains("confidence", ignoreCase = true) }
+    private val coordinatesIndex = outputTensors.indexOfFirst { it.name().contains("coordinate", ignoreCase = true) }
+    private val combinedIndex = outputShapes.indexOfFirst { it.lastOrNull() == 6 }
+    private val cachedThresholdBuffers = inputTensors.mapIndexed { idx, tensor ->
+        if (idx == imageInputIndex) null else createThresholdBuffer(tensor.name())
     }
+    private val reusableInputs = Array<Any>(inputTensors.size) { idx ->
+        cachedThresholdBuffers[idx] ?: imageByteBuffer
+    }
+    private val preallocatedOutputBuffers = outputTensors.map { tensor ->
+        ByteBuffer.allocateDirect(tensor.numBytes()).order(ByteOrder.nativeOrder())
+    }
+    private val preallocatedOutputFloatBuffers = preallocatedOutputBuffers.map { it.asFloatBuffer() }
     private val preallocatedOutputMap = mutableMapOf<Int, Any>().apply {
         preallocatedOutputBuffers.forEachIndexed { index, buffer -> put(index, buffer) }
     }
@@ -880,85 +943,66 @@ private class LiteRtDetectorModel(
         FloatArray(buffer.capacity() / Float.SIZE_BYTES)
     }
 
+    private fun readOutput(index: Int): FloatArray {
+        val floatBuf = preallocatedOutputFloatBuffers[index]
+        floatBuf.rewind()
+        val array = preallocatedFloatArrays[index]
+        floatBuf.get(array)
+        return array
+    }
+
     @Synchronized
     override fun infer(normalizedRgb: FloatArray): DetectorModelOutput {
-        require(normalizedRgb.size == inputWidth * inputHeight * 3)
-        val inputs = Array<Any>(inputTensors.size) { inputIndex ->
-            val tensor = inputTensors[inputIndex]
-            when (inputIndex) {
-                imageInputIndex -> imageBuffer(normalizedRgb)
-                else -> thresholdBuffer(tensor.name())
-            }
-        }
-
-        val outputTensors = (0 until interpreter.outputTensorCount).map(
-            interpreter::getOutputTensor,
-        )
-
+        require(normalizedRgb.size == pixelCount * 3)
+        imageBuffer(normalizedRgb)
+        cachedThresholdBuffers.forEach { it?.rewind() }
         preallocatedOutputBuffers.forEach { it.rewind() }
-        interpreter.runForMultipleInputsOutputs(inputs, preallocatedOutputMap)
-
-        val values = preallocatedOutputBuffers.mapIndexed { index, buffer ->
-            buffer.rewind()
-            val array = preallocatedFloatArrays[index]
-            buffer.asFloatBuffer().get(array)
-            array
-        }
-
-        val rawIndex = outputTensors.indexOfFirst {
-            it.shape().size == 3 && (it.shape()[1] > 1000 || it.shape()[2] > 1000)
-        }
+        interpreter.runForMultipleInputsOutputs(reusableInputs, preallocatedOutputMap)
 
         if (rawIndex >= 0) {
             return DetectorModelOutput.RawYolo(
-                values = values[rawIndex],
-                shape = outputTensors[rawIndex].shape()
+                values = readOutput(rawIndex),
+                shape = outputShapes[rawIndex],
             )
         }
-
-        val confidenceIndex = outputTensors.indexOfFirst {
-            it.name().contains("confidence", ignoreCase = true)
-        }
-        val coordinatesIndex = outputTensors.indexOfFirst {
-            it.name().contains("coordinate", ignoreCase = true)
-        }
-
         return if (confidenceIndex >= 0 && coordinatesIndex >= 0) {
             DetectorModelOutput.Split(
-                confidence = values[confidenceIndex],
-                confidenceShape = outputTensors[confidenceIndex].shape(),
-                coordinates = values[coordinatesIndex],
-                coordinatesShape = outputTensors[coordinatesIndex].shape(),
+                confidence = readOutput(confidenceIndex),
+                confidenceShape = outputShapes[confidenceIndex],
+                coordinates = readOutput(coordinatesIndex),
+                coordinatesShape = outputShapes[coordinatesIndex],
             )
         } else {
-            val combinedIndex = outputTensors.indexOfFirst { it.shape().lastOrNull() == 6 }
             require(combinedIndex >= 0)
             DetectorModelOutput.EndToEnd(
-                values = values[combinedIndex],
-                shape = outputTensors[combinedIndex].shape(),
+                values = readOutput(combinedIndex),
+                shape = outputShapes[combinedIndex],
             )
         }
     }
 
     private fun imageBuffer(normalizedRgb: FloatArray): ByteBuffer {
-        imageByteBuffer.rewind()
-        val floats = imageByteBuffer.asFloatBuffer()
+        imageFloatBuffer.rewind()
         if (isNhwc) {
-            floats.put(normalizedRgb)
+            imageFloatBuffer.put(normalizedRgb)
         } else {
-            repeat(3) { channel ->
-                var pixelOffset = channel
-                repeat(inputWidth * inputHeight) {
-                    floats.put(normalizedRgb[pixelOffset])
-                    pixelOffset += 3
+            val planar = nchwBuffer!!
+            var dst = 0
+            val count = pixelCount
+            for (channel in 0 until 3) {
+                var src = channel
+                for (i in 0 until count) {
+                    planar[dst++] = normalizedRgb[src]
+                    src += 3
                 }
             }
+            imageFloatBuffer.put(planar)
         }
         imageByteBuffer.rewind()
         return imageByteBuffer
     }
 
-    private fun thresholdBuffer(inputName: String): ByteBuffer {
+    private fun createThresholdBuffer(inputName: String): ByteBuffer {
         val value = when {
             inputName.contains("iou", ignoreCase = true) -> Detector.IOU_THRESHOLD
             inputName.contains("confidence", ignoreCase = true) -> Detector.MODEL_OUTPUT_FLOOR

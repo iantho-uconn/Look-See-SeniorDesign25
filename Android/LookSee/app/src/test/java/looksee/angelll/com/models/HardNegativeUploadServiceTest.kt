@@ -36,7 +36,7 @@ class HardNegativeUploadServiceTest {
         assertFalse(service.isUploading.value)
 
         assertTrue(http.calls[0].url.contains("landmark%2Fwith%20space"))
-        assertEquals("id-token", http.calls[0].authorization)
+        assertEquals("Bearer id-token", http.calls[0].authorization)
         assertTrue(http.calls[0].body.contains("\"contentType\":\"video/mp4\""))
         assertEquals("video/mp4", http.calls[1].contentType)
         assertTrue(http.calls[2].url.endsWith("/hard-negatives/complete"))
@@ -75,10 +75,10 @@ class HardNegativeUploadServiceTest {
             ),
         )
 
-        assertHardNegativeError<HardNegativeUploadError.ResponseCountMismatch> {
+        assertHardNegativeError<LookSeeFailure> {
             service.upload("landmark-1", "token", CapturedNegativeVideo(videoFile))
         }
-        assertTrue(service.status.value.startsWith("Negative upload failed:"))
+        assertTrue(service.status.value.contains("NEG-INIT-VALIDATION"))
         assertFalse(service.isUploading.value)
         videoFile.delete()
     }
@@ -94,11 +94,11 @@ class HardNegativeUploadServiceTest {
             ),
         )
 
-        assertHardNegativeError<HardNegativeUploadError.IncompleteUpload> {
+        assertHardNegativeError<LookSeeFailure> {
             service.upload("landmark-1", "token", CapturedNegativeVideo(videoFile))
         }
         assertEquals(0.85, service.progress.value, 0.0)
-        assertTrue(service.status.value.contains("failed to complete"))
+        assertTrue(service.status.value.contains("NEG-SAVE-VALIDATION"))
         videoFile.delete()
     }
 

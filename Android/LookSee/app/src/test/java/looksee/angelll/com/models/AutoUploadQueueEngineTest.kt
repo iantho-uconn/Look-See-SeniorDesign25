@@ -98,8 +98,8 @@ class AutoUploadQueueEngineTest {
 
     @Test
     fun uploadsOldestArchivedMediaFirst(): Unit = runBlocking {
-        val newer = archivedMedia(title = "Newer", dateSaved = Date(2_000L))
-        val older = archivedMedia(title = "Older", dateSaved = Date(1_000L))
+        val newer = archivedMedia(title = "Newer", dateSaved = 2_000L)
+        val older = archivedMedia(title = "Older", dateSaved = 1_000L)
         val fixture = Fixture(items = listOf(newer, older))
 
         val result = fixture.engine.process()
@@ -120,7 +120,9 @@ class AutoUploadQueueEngineTest {
         val result = fixture.engine.process()
 
         assertTrue(result is AutoUploadRunResult.Retry)
-        assertSame(failure, (result as AutoUploadRunResult.Retry).cause)
+        val retryCause = (result as AutoUploadRunResult.Retry).cause
+        assertTrue(retryCause is LookSeeFailure)
+        assertEquals("QUEUE-NET-OFFLINE", (retryCause as LookSeeFailure).code)
         assertTrue(fixture.archive.deleted.isEmpty())
         assertEquals(1, fixture.archive.pendingItems().size)
         assertTrue(fixture.events.successes.isEmpty())

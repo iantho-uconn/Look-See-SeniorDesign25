@@ -66,6 +66,8 @@ class OfflineMediaManager internal constructor(
         userDescription: String?,
         negativeVideoFile: File?,
         isTier2: Boolean = false,
+        altitude: Double? = null,
+        verticalAccuracy: Double? = null,
     ): ArchivedMedia? {
         if (!landmarkId.isNullOrEmpty()) {
             BusinessProcessingTracker.markProcessingNewData(
@@ -113,6 +115,8 @@ class OfflineMediaManager internal constructor(
             savedUserDescription = userDescription,
             negativeVideoFileName = negativeFileName,
             isTier2 = isTier2,
+            altitude = altitude,
+            verticalAccuracy = verticalAccuracy,
         )
         appendAndPersist(entry)
         return entry
@@ -128,6 +132,8 @@ class OfflineMediaManager internal constructor(
         userDescription: String?,
         negativeVideoFile: File?,
         isTier2: Boolean = false,
+        altitude: Double? = null,
+        verticalAccuracy: Double? = null,
     ): ArchivedMedia? {
         if (!landmarkId.isNullOrEmpty()) {
             BusinessProcessingTracker.markProcessingNewData(
@@ -175,6 +181,8 @@ class OfflineMediaManager internal constructor(
             savedUserDescription = userDescription,
             negativeVideoFileName = negativeFileName,
             isTier2 = isTier2,
+            altitude = altitude,
+            verticalAccuracy = verticalAccuracy,
         )
         appendAndPersist(entry)
         return entry
@@ -185,14 +193,65 @@ class OfflineMediaManager internal constructor(
         label: String,
         shortDescription: String,
         userDescription: String?,
+        latitude: Double? = null,
+        longitude: Double? = null,
     ) {
         updateAndPersist(media.id) {
+            val coordsChanged = latitude != null && longitude != null &&
+                (latitude != it.latitude || longitude != it.longitude)
             it.copy(
                 title = label,
                 savedLabel = label,
                 savedDescription = shortDescription,
                 savedUserDescription = userDescription,
+                latitude = latitude ?: it.latitude,
+                longitude = longitude ?: it.longitude,
+                altitude = if (coordsChanged) null else it.altitude,
+                verticalAccuracy = if (coordsChanged) null else it.verticalAccuracy,
             )
+        }
+    }
+
+    suspend fun prepareUploadId(media: ArchivedMedia, landmarkId: String) {
+        updateAndPersist(media.id) {
+            it.copy(queueLandmarkId = landmarkId, lastUploadError = null, uploadReport = null)
+        }
+    }
+
+    suspend fun recordPositiveCompletion(mediaId: String, landmarkId: String) {
+        updateAndPersist(mediaId) {
+            it.copy(
+                positiveUploadCompleted = true,
+                queueLandmarkId = landmarkId,
+                lastUploadError = null,
+                uploadReport = null,
+            )
+        }
+    }
+
+    suspend fun recordUploadFailure(
+        mediaId: String,
+        message: String,
+        blocked: Boolean,
+        report: String? = null,
+    ) {
+        updateAndPersist(mediaId) {
+            it.copy(
+                lastUploadError = message,
+                uploadReport = report,
+                deletionBlocked = if (blocked) true else it.deletionBlocked,
+            )
+        }
+    }
+
+    suspend fun clearRetryableFailures() {
+        mutationMutex.withLock {
+            val updated = _archivedItems.value.map { item ->
+                if (item.deletionBlocked == true) item
+                else item.copy(lastUploadError = null, uploadReport = null)
+            }
+            _archivedItems.value = updated
+            saveArchive(updated)
         }
     }
 
@@ -215,12 +274,25 @@ class OfflineMediaManager internal constructor(
         }
     }
 
-    suspend fun deleteArchive(media: ArchivedMedia) {
+    suspend fun deleteArchive(media: ArchivedMedia, isCompletedUpload: Boolean = false) {
+        val targetLandmarkId = media.landmarkId ?: media.queueLandmarkId
+        var remainingForLandmark = false
         mutationMutex.withLock {
             _negativeCacheEntries.value =
                 _negativeCacheEntries.value.filterNot { it.mediaId == media.id }
-            _archivedItems.value = _archivedItems.value.filterNot { it.id == media.id }
-            saveArchive(_archivedItems.value)
+            val next = _archivedItems.value.filterNot { it.id == media.id }
+            _archivedItems.value = next
+            saveArchive(next)
+            if (!isCompletedUpload && !targetLandmarkId.isNullOrBlank()) {
+                remainingForLandmark = next.any {
+                    (it.landmarkId == targetLandmarkId || it.queueLandmarkId == targetLandmarkId) &&
+                        it.deletionBlocked != true
+                }
+            }
+        }
+
+        if (!isCompletedUpload && !targetLandmarkId.isNullOrBlank() && !remainingForLandmark) {
+            BusinessProcessingTracker.clearLandmarkProcessingNewData(targetLandmarkId)
         }
 
         withContext(ioDispatcher) {
@@ -234,7 +306,11 @@ class OfflineMediaManager internal constructor(
         mutationMutex.withLock {
             val current = _archivedItems.value
             val item = current.find { it.id == media.id } ?: return@withLock
-            val prioritized = item.copy(dateSaved = 0L)
+            val prioritized = if (item.deletionBlocked == true) {
+                item.copy(dateSaved = 0L)
+            } else {
+                item.copy(dateSaved = 0L, lastUploadError = null, uploadReport = null)
+            }
             _archivedItems.value = (listOf(prioritized) + current.filterNot { it.id == media.id })
                 .sortedBy { it.dateSaved }
             saveArchive(_archivedItems.value)

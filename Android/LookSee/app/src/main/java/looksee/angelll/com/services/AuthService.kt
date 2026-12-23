@@ -11,15 +11,15 @@ object AuthService {
 
     val shared = this
 
-    // SIGN UP
-    suspend fun signUp(usernameInput: String, passwordInput: String, emailInput: String, groupInput: String): AuthSignUpResult {
+    // SIGN UP (matches iOS AuthService.swift: Cognito username is normalized email; group is backend-assigned)
+    suspend fun signUp(usernameInput: String, passwordInput: String, emailInput: String, groupInput: String = "authenticated-users"): AuthSignUpResult {
+        val normalizedEmail = emailInput.trim().lowercase()
         val options = AuthSignUpOptions.builder()
-            .userAttribute(AuthUserAttributeKey.email(), emailInput)
-            .userAttribute(AuthUserAttributeKey.custom("group"), groupInput) // store desired group
+            .userAttribute(AuthUserAttributeKey.email(), normalizedEmail)
             .build()
 
         return Amplify.Auth.signUp(
-            username = usernameInput, // 🚀 FIX: Now uses the username parameter!
+            username = normalizedEmail,
             password = passwordInput,
             options = options
         )
@@ -27,8 +27,9 @@ object AuthService {
 
     // SIGN IN
     suspend fun signIn(usernameInput: String, passwordInput: String): AuthSignInResult {
+        val normalizedUsername = usernameInput.trim().lowercase()
         return Amplify.Auth.signIn(
-            username = usernameInput,
+            username = normalizedUsername,
             password = passwordInput
         )
     }

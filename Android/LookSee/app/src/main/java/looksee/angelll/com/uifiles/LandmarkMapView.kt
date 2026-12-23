@@ -1,5 +1,13 @@
 package looksee.angelll.com.uifiles
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.compose.runtime.DisposableEffect
+import androidx.core.content.ContextCompat
+import looksee.angelll.com.services.LookSeeFirebaseMessagingService
+
 import android.util.Log
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
@@ -51,7 +59,7 @@ import looksee.angelll.com.R
 import looksee.angelll.com.detection.*
 import looksee.angelll.com.models.*
 import looksee.angelll.com.services.*
-import looksee.angelll.com.ui.theme.AppleBlue
+import looksee.angelll.com.ui.theme.LookSeeBlue
 import looksee.angelll.com.ui.theme.AppleOrange
 import looksee.angelll.com.viewmodels.*
 
@@ -303,6 +311,26 @@ fun LandmarkMapScreen(
         nearbyService.fetchNearby(target.latitude, target.longitude, meters)
     }
 
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val target = cameraPositionState.position.target
+                val meters = (if (isGlobalSearch) 50000.0 else searchRadiusMiles.toDouble()) * 1609.34
+                coroutineScope.launch {
+                    nearbyService.fetchNearby(target.latitude, target.longitude, meters)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(LookSeeFirebaseMessagingService.ACTION_MODERATION_PUSH_RECEIVED)
+            addAction(LookSeeFirebaseMessagingService.ACTION_MODERATION_PUSH_TAPPED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         GoogleMap(
             modifier = Modifier.fillMaxSize(),
@@ -373,7 +401,7 @@ fun LandmarkMapScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Search, contentDescription = null, tint = AppleBlue, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.Search, contentDescription = null, tint = LookSeeBlue, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(12.dp))
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchText.isEmpty()) {
@@ -386,7 +414,7 @@ fun LandmarkMapScreen(
                             maxLines = 1,
                             textStyle = TextStyle(color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium),
                             modifier = Modifier.fillMaxWidth(),
-                            cursorBrush = SolidColor(AppleBlue),
+                            cursorBrush = SolidColor(LookSeeBlue),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(
                                 onSearch = {
@@ -499,7 +527,7 @@ fun LandmarkMapScreen(
                 }
             },
             sheetState = filterSheetState,
-            containerColor = Color(0xFFF2F2F7),
+            containerColor = Color(0xFF0F0F1A),
             dragHandle = { BottomSheetDefaults.DragHandle() },
             scrimColor = Color.Black.copy(alpha = 0.5f)
         ) {
@@ -572,7 +600,7 @@ fun LandmarkMarker(landmark: NearbyLandmark, isSelected: Boolean) {
                     modifier = Modifier
                         .size(32.dp)
                         .shadow(4.dp, CircleShape)
-                        .background(AppleBlue, CircleShape)
+                        .background(LookSeeBlue, CircleShape)
                         .border(2.dp, Color.White, CircleShape)
                 ) {
                     Icon(
@@ -585,7 +613,7 @@ fun LandmarkMarker(landmark: NearbyLandmark, isSelected: Boolean) {
                 Icon(
                     Icons.Default.ArrowDropDown,
                     contentDescription = null,
-                    tint = AppleBlue,
+                    tint = LookSeeBlue,
                     modifier = Modifier
                         .size(24.dp)
                         .offset(y = (-10).dp)
@@ -613,10 +641,10 @@ fun FilterMenuContent(
 ) {
     val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
-    val iOSLightBackground = Color(0xFFF2F2F7)
-    val iOSCardBackground = Color.White
-    val iOSTextPrimary = Color.Black
-    val iOSTextSecondary = Color(0xFF6E6E73)
+    val iOSLightBackground = Color(0xFF0F0F1A)
+    val iOSCardBackground = Color(0xFF1C1C1E)
+    val iOSTextPrimary = Color.White
+    val iOSTextSecondary = Color(0xFF8E8E93)
 
     var radiusText by remember(searchRadiusMiles) { mutableStateOf(searchRadiusMiles.roundToInt().toString()) }
 
@@ -644,8 +672,8 @@ fun FilterMenuContent(
                 modifier = Modifier.align(Alignment.CenterEnd).height(32.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = AppleBlue.copy(alpha = 0.12f),
-                    contentColor = AppleBlue
+                    containerColor = LookSeeBlue.copy(alpha = 0.12f),
+                    contentColor = LookSeeBlue
                 ),
                 shape = RoundedCornerShape(16.dp)
             ) {
@@ -674,11 +702,11 @@ fun FilterMenuContent(
                     Switch(
                         checked = isGlobalSearch,
                         onCheckedChange = onGlobalSearchChange,
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AppleBlue)
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LookSeeBlue)
                     )
                 }
                 if (!isGlobalSearch) {
-                    HorizontalDivider(color = Color.LightGray.copy(alpha = 0.5f), modifier = Modifier.padding(start = 16.dp))
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(start = 16.dp))
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -717,9 +745,9 @@ fun FilterMenuContent(
                             valueRange = 1f..100f,
                             steps = 98,
                             colors = SliderDefaults.colors(
-                                thumbColor = AppleBlue,
-                                activeTrackColor = AppleBlue,
-                                inactiveTrackColor = Color.LightGray
+                                thumbColor = LookSeeBlue,
+                                activeTrackColor = LookSeeBlue,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.2f)
                             )
                         )
                     }
@@ -742,10 +770,10 @@ fun FilterMenuContent(
                     Switch(
                         checked = myUploadsOnly,
                         onCheckedChange = onMyUploadsChange,
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AppleBlue)
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LookSeeBlue)
                     )
                 }
-                HorizontalDivider(color = Color.LightGray.copy(alpha = 0.5f), modifier = Modifier.padding(start = 16.dp))
+                HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(start = 16.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
@@ -763,7 +791,7 @@ fun FilterMenuContent(
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = AppleOrange,
-                            uncheckedTrackColor = Color.LightGray
+                            uncheckedTrackColor = Color.White.copy(alpha = 0.2f)
                         )
                     )
                 }
@@ -827,12 +855,12 @@ fun FilterMenuContent(
                                     Icon(
                                         imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                                         contentDescription = null,
-                                        tint = if (isSelected) AppleBlue else Color.Gray
+                                        tint = if (isSelected) LookSeeBlue else Color.Gray
                                     )
                                 }
                                 if (index < availableClusters.size - 1) {
                                     HorizontalDivider(
-                                        color = Color.LightGray.copy(alpha = 0.5f),
+                                        color = Color.White.copy(alpha = 0.12f),
                                         modifier = Modifier.padding(start = 16.dp)
                                     )
                                 }

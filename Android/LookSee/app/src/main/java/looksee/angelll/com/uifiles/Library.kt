@@ -36,7 +36,9 @@ fun LibraryScreen() {
     var searchText by remember { mutableStateOf("") }
     val items by libraryService.items.collectAsState()
     val isLoading by libraryService.isLoading.collectAsState()
-    val errorMessage by libraryService.errorMessage.collectAsState()
+    val serviceErrorMessage by libraryService.errorMessage.collectAsState()
+    var localErrorMessage by remember { mutableStateOf<String?>(null) }
+    val errorMessage = localErrorMessage ?: serviceErrorMessage
 
     val filteredItems = remember(searchText, items) {
         if (searchText.isEmpty()) {
@@ -56,10 +58,16 @@ fun LibraryScreen() {
                 val first = state.models.firstOrNull()
                 val clusterIdString = first?.clusterId ?: ""
                 val clusterIdInt = clusterIdString.toIntOrNull()
+                    ?: first?.name?.substringAfterLast("-")?.toIntOrNull()
 
                 if (clusterIdInt != null) {
+                    localErrorMessage = null
                     libraryService.fetchLandmarks(clusterIdInt)
+                } else {
+                    localErrorMessage = "No model loaded. Load a model first in Settings."
                 }
+            } else {
+                localErrorMessage = "No model loaded. Load a model first in Settings."
             }
         }
     }
@@ -120,7 +128,7 @@ fun LibraryScreen() {
                             fontSize = 18.sp
                         )
                         Text(
-                            text = errorMessage!!,
+                            text = errorMessage,
                             fontSize = 13.sp,
                             color = Color.Gray,
                             textAlign = TextAlign.Center

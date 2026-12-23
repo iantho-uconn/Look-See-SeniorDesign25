@@ -1,5 +1,7 @@
 package looksee.angelll.com.models
 
+import looksee.angelll.com.subscription.*
+
 import com.google.gson.Gson
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -136,9 +138,10 @@ class CheckoutServiceTest {
         val request = CheckoutPrepareRequest.businessSetup(account, selectedPlanIndex = 2)
         val json = Gson().toJson(request)
 
-        assertTrue(json.contains("\"purchaseType\":\"subscription\""))
-        assertTrue(json.contains("\"selectedPlanIndex\":2"))
-        assertTrue(json.contains("\"stripeSubscriptionId\":\"sub_existing\""))
+        assertTrue(json.contains("\"purchaseType\":\"yearly_subscription\""))
+        assertTrue(json.contains("\"planYears\":5"))
+        assertTrue(json.contains("\"planCents\":3500"))
+        assertTrue(json.contains("\"tokenCount\":35"))
     }
 
     private fun readyResponse(secret: String) = jsonResponse(

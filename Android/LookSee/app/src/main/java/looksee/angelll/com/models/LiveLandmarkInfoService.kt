@@ -66,7 +66,11 @@ data class LiveLandmarkMerchantProfile(
 class LiveLandmarkInfoServiceException(
     val statusCode: Int,
     val responseBody: String,
-) : Exception("Live landmark info API error $statusCode: $responseBody")
+    val headers: Map<String, String> = emptyMap(),
+) : Exception(
+    LookSeeFailure.http(statusCode, responseBody, "Load landmark details", "INFO", headers).message
+        ?: "Live landmark info API error $statusCode"
+)
 
 internal interface LiveLandmarkMerchantCache {
     fun read(landmarkId: String): LiveLandmarkMerchantProfile?
@@ -127,7 +131,7 @@ class LiveLandmarkInfoService private constructor(
             ),
         )
         if (response.statusCode !in 200..299) {
-            throw LiveLandmarkInfoServiceException(response.statusCode, response.bodyText)
+            throw LiveLandmarkInfoServiceException(response.statusCode, response.bodyText, response.headers)
         }
 
         val decoded = gson.fromJson(response.bodyText, LiveLandmarkInfoResponse::class.java)
@@ -172,6 +176,10 @@ private class SharedPreferencesLiveLandmarkMerchantCache(
         PREFERENCES_NAME,
         Context.MODE_PRIVATE,
     )
+    private val sharedMerchantPrefs = context.getSharedPreferences(
+        "LookSeeMerchantCache",
+        Context.MODE_PRIVATE,
+    )
 
     override fun read(landmarkId: String): LiveLandmarkMerchantProfile? {
         val json = preferences.getString(cacheKey(landmarkId), null) ?: return null
@@ -183,6 +191,16 @@ private class SharedPreferencesLiveLandmarkMerchantCache(
     override fun write(profile: LiveLandmarkMerchantProfile) {
         preferences.edit()
             .putString(cacheKey(profile.landmarkId), gson.toJson(profile))
+            .apply()
+        val prefix = "$CACHE_KEY_PREFIX${profile.landmarkId}_"
+        val normalizedLogo = normalizeLookSeeMediaUrl(profile.merchantLogoUrl) ?: profile.merchantLogoUrl
+        sharedMerchantPrefs.edit()
+            .putString("${prefix}merchantName", profile.merchantName)
+            .putString("${prefix}merchantBio", profile.merchantBio)
+            .putString("${prefix}merchantPhone", profile.merchantPhone)
+            .putString("${prefix}merchantWebsite", profile.merchantWebsite)
+            .putString("${prefix}merchantAddress", profile.merchantAddress)
+            .putString("${prefix}merchantLogoUrl", normalizedLogo)
             .apply()
     }
 

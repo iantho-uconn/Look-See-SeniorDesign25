@@ -3,6 +3,12 @@ package looksee.angelll.com.models
 import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,6 +37,10 @@ class SharedPreferencesBusinessLandmarkCache(
 
     override fun write(items: List<BusinessLandmark>) {
         preferences.edit().putString(CACHE_KEY, gson.toJson(items)).apply()
+    }
+
+    fun clear() {
+        preferences.edit().remove(CACHE_KEY).apply()
     }
 
     private companion object {
@@ -64,20 +74,89 @@ class BusinessLandmarksViewModel(
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
-    suspend fun loadLandmarks() {
+    private val _refreshError = MutableStateFlow<String?>(null)
+    val refreshError: StateFlow<String?> = _refreshError.asStateFlow()
+
+    private val _refreshErrorAutoDismiss = MutableStateFlow(false)
+    val refreshErrorAutoDismiss: StateFlow<Boolean> = _refreshErrorAutoDismiss.asStateFlow()
+
+    private val pendingDuplicateDismissalIds = mutableSetOf<String>()
+
+    fun dismissRefreshError() {
+        _refreshError.value = null
+        _refreshErrorAutoDismiss.value = false
+    }
+
+    private fun isTransientRefreshError(error: Throwable): Boolean {
+        if (error is UnknownHostException ||
+            error is SocketTimeoutException ||
+            error is ConnectException ||
+            error is SSLException ||
+            error is IOException
+        ) {
+            return true
+        }
+        if (error is BusinessLandmarkServiceError.BadStatus) {
+            return error.code == 408 || error.code == 429 || error.code in 500..599
+        }
+        return false
+    }
+
+    suspend fun loadLandmarks(manual: Boolean = false) {
         if (_isLoading.value) return
         _isLoading.value = true
-        _errorMessage.value = null
+        if (manual) dismissRefreshError()
         try {
-            replaceAll(service.fetchBusinessLandmarks().items)
+            val fetched = service.fetchBusinessLandmarks().items.map { item ->
+                if (item.landmarkId in pendingDuplicateDismissalIds) {
+                    item.copy(duplicateWarningDismissed = true)
+                } else {
+                    item
+                }
+            }
+            dismissRefreshError()
+            replaceAll(fetched)
         } catch (error: Throwable) {
-            _errorMessage.value = error.message ?: "Failed to load business landmarks."
+            if (error is CancellationException) throw error
+            val message = if (
+                error is BusinessLandmarkServiceError ||
+                error is BusinessAuthenticationError ||
+                error is LookSeeFailure
+            ) {
+                error.message ?: "Failed to load business landmarks."
+            } else {
+                LookSeeFailure.local(error, "Load landmarks", "LIST").message
+                    ?: "Failed to load business landmarks."
+            }
+            if (!manual && _landmarks.value.isNotEmpty() && isTransientRefreshError(error)) {
+                return
+            }
+            dismissRefreshError()
+            _refreshError.value = message
+            _refreshErrorAutoDismiss.value = manual && _landmarks.value.isNotEmpty()
         } finally {
             _isLoading.value = false
         }
     }
 
-    suspend fun refresh() = loadLandmarks()
+    suspend fun refresh(manual: Boolean = false) = loadLandmarks(manual = manual)
+
+    suspend fun dismissDuplicateWarning(landmark: BusinessLandmark) {
+        val landmarkId = landmark.landmarkId
+        pendingDuplicateDismissalIds.add(landmarkId)
+        replaceLandmark(landmark.copy(duplicateWarningDismissed = true))
+
+        try {
+            val updated = service.dismissDuplicateWarning(landmarkId)
+            pendingDuplicateDismissalIds.remove(landmarkId)
+            replaceLandmark(updated)
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            pendingDuplicateDismissalIds.remove(landmarkId)
+            replaceLandmark(landmark)
+            _errorMessage.value = error.message ?: "Failed to dismiss duplicate warning."
+        }
+    }
 
     fun clearError() {
         _errorMessage.value = null

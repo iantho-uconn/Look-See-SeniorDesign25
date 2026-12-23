@@ -55,6 +55,8 @@ class HardNegativeUploadService internal constructor(
         _progress.value = 0.0
         _status.value = "Preparing negative video…"
 
+        var step = "Start reference video"
+        var code = "NEG-INIT"
         try {
             val initResponse = initializeUpload(landmarkId, idToken, video)
             if (initResponse.uploads.size != 1) {
@@ -64,10 +66,14 @@ class HardNegativeUploadService internal constructor(
 
             _progress.value = 0.1
             _status.value = "Uploading negative video to S3…"
+            step = "Send reference video"
+            code = "NEG-SEND"
             uploadVideo(video, uploadTarget)
 
             _progress.value = 0.85
             _status.value = "Finalizing negative video…"
+            step = "Confirm reference video"
+            code = "NEG-SAVE"
             val completeResponse = completeUpload(
                 landmarkId = landmarkId,
                 batchId = initResponse.batchId,
@@ -90,9 +96,14 @@ class HardNegativeUploadService internal constructor(
             }
             return completeResponse
         } catch (error: Throwable) {
-            Log.e("LookSee_HardNegUpload", "Hard-negative upload failed: ${error.message}", error)
-            _status.value = "Negative upload failed: ${error.message.orEmpty()}"
-            throw error
+            val failure = when (error) {
+                is LookSeeFailure -> error
+                is HardNegativeUploadError -> LookSeeFailure(step, error.message.orEmpty(), "$code-VALIDATION")
+                else -> LookSeeFailure.local(error, step, code)
+            }
+            Log.e("LookSee_HardNegUpload", "Hard-negative upload failed: ${failure.message}", error)
+            _status.value = failure.message.orEmpty()
+            throw failure
         } finally {
             _isUploading.value = false
         }
@@ -124,7 +135,7 @@ class HardNegativeUploadService internal constructor(
             timeoutMillis = API_TIMEOUT_MILLIS,
             extraHeaders = mapOf("x-looksee-client-platform" to "android"),
         )
-        validateApiResponse(response)
+        validateApiResponse(response, "Start reference video", "NEG-INIT")
         return decode(response.body, HardNegativeInitResponse::class.java)
     }
 
@@ -140,18 +151,20 @@ class HardNegativeUploadService internal constructor(
         } catch (_: Exception) {
             throw HardNegativeUploadError.InvalidUrl
         }
-        val videoBytes = withContext(Dispatchers.IO) { video.file.readBytes() }
-        val response = httpClient.postMultipartBytes(
+        val response = httpClient.postMultipartFile(
             presignedPost = target.uploadUrl,
             contentType = target.contentType,
             filename = video.filename,
-            bytes = videoBytes,
+            file = video.file,
             timeoutMillis = MEDIA_UPLOAD_TIMEOUT_MILLIS,
         )
         if (response.statusCode !in 200..299) {
-            throw HardNegativeUploadError.BadStatus(
+            throw LookSeeFailure.http(
                 response.statusCode,
-                "S3 POST failed for ${video.filename}: ${response.body}",
+                "",
+                "Send reference video",
+                "NEG-SEND",
+                response.headers,
             )
         }
     }
@@ -175,7 +188,7 @@ class HardNegativeUploadService internal constructor(
             timeoutMillis = API_TIMEOUT_MILLIS,
             extraHeaders = mapOf("x-looksee-client-platform" to "android"),
         )
-        validateApiResponse(response)
+        validateApiResponse(response, "Confirm reference video", "NEG-SAVE")
         return decode(response.body, HardNegativeCompleteResponse::class.java)
     }
 
@@ -193,9 +206,9 @@ class HardNegativeUploadService internal constructor(
         return "$BASE_URL/landmarks/$encodedId/hard-negatives/$action"
     }
 
-    private fun validateApiResponse(response: UploadHttpResponse) {
+    private fun validateApiResponse(response: UploadHttpResponse, step: String, code: String) {
         if (response.statusCode !in 200..299) {
-            throw HardNegativeUploadError.BadStatus(response.statusCode, response.body)
+            throw LookSeeFailure.http(response.statusCode, response.body, step, code, response.headers)
         }
     }
 

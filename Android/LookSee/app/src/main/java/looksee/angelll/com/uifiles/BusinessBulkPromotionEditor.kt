@@ -154,7 +154,7 @@ fun BusinessBulkPromotionEditor(
                 ),
                 navigationIcon = {
                     TextButton(onClick = onDismiss, enabled = !isSaving) {
-                        Text(if (completedResult == null) "Cancel" else "Close", color = Color(0xFF007AFF), modifier = Modifier.padding(horizontal = 8.dp))
+                        Text(if (completedResult == null) "Cancel" else "Close", color = Color(0xFF387DFF), modifier = Modifier.padding(horizontal = 8.dp))
                     }
                 },
                 actions = {
@@ -164,11 +164,11 @@ fun BusinessBulkPromotionEditor(
                             enabled = !isSaving && landmarks.isNotEmpty() && name.trim().isNotEmpty()
                         ) {
                             if (isSaving) CircularProgressIndicator(modifier = Modifier.size(20.dp))
-                            else Text("Apply", fontWeight = FontWeight.Bold, color = Color(0xFF007AFF))
+                            else Text("Apply", fontWeight = FontWeight.Bold, color = Color(0xFF387DFF))
                         }
                     } else {
                         TextButton(onClick = onDismiss) {
-                            Text("Done", fontWeight = FontWeight.Bold, color = Color(0xFF007AFF))
+                            Text("Done", fontWeight = FontWeight.Bold, color = Color(0xFF387DFF))
                         }
                     }
                 }
@@ -187,7 +187,7 @@ fun BusinessBulkPromotionEditor(
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.Blue, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF387DFF), modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("${landmarks.size} landmark${if (landmarks.size == 1) "" else "s"}", fontWeight = FontWeight.Bold, color = Color.White)
                         }
@@ -300,7 +300,7 @@ fun BusinessBulkPromotionEditor(
                 item {
                     SettingsSection {
                         Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color(0xFF007AFF))
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color(0xFF387DFF))
                             Spacer(modifier = Modifier.width(16.dp))
                             Column {
                                 Text("Applying promotion...", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color.White)
@@ -366,7 +366,7 @@ fun BusinessBulkPromotionEditor(
             confirmButton = {
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let {
-                        startDate = Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate()
+                        startDate = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()
                     }
                     showStartDatePicker = false
                 }) { Text("OK") }
@@ -384,7 +384,7 @@ fun BusinessBulkPromotionEditor(
             confirmButton = {
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let {
-                        endDate = Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate()
+                        endDate = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()
                     }
                     showEndDatePicker = false
                 }) { Text("OK") }

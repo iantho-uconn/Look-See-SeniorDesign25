@@ -15,17 +15,17 @@ import org.junit.Test
 
 class OfflineMediaManagerTest {
     @Test
-    fun loadsSwiftReferenceDateLedger(): Unit = runBlocking {
+    fun loadsEpochMillisLedger(): Unit = runBlocking {
         val id = UUID.randomUUID()
         val ledger = TestArchiveLedger(
-            """[{"id":"$id","title":"City Hall","fileName":"hall.jpg","thumbnailFileName":"hall_thumb.jpg","isVideo":false,"latitude":40.7,"longitude":-74.0,"dateSaved":0.0,"isFavorite":false}]""",
+            """[{"id":"$id","title":"City Hall","fileName":"hall.jpg","thumbnailFileName":"hall_thumb.jpg","isVideo":false,"latitude":40.7,"longitude":-74.0,"dateSaved":1786000000000,"isFavorite":false}]""",
         )
 
         val manager = manager(ledger = ledger)
 
         assertEquals(1, manager.archivedItems.value.size)
-        assertEquals(id, manager.archivedItems.value.single().id)
-        assertEquals(Date(978_307_200_000L), manager.archivedItems.value.single().dateSaved)
+        assertEquals(id.toString(), manager.archivedItems.value.single().id)
+        assertEquals(1_786_000_000_000L, manager.archivedItems.value.single().dateSaved)
     }
 
     @Test
@@ -51,11 +51,11 @@ class OfflineMediaManagerTest {
         assertNotNull(media)
         requireNotNull(media)
         assertFalse(media.isVideo)
-        assertEquals(savedAt, media.dateSaved)
+        assertEquals(savedAt.time, media.dateSaved)
         assertTrue(files.names.contains(media.fileName))
         assertTrue(files.names.contains(media.thumbnailFileName))
         assertTrue(files.names.contains(requireNotNull(media.negativeVideoFileName)))
-        assertTrue(media.negativeVideoFileName!!.endsWith(".mp4"))
+        assertTrue(requireNotNull(media.negativeVideoFileName).endsWith(".mp4"))
         assertTrue(ledger.json!!.contains("\"dateSaved\":"))
         assertEquals(1, manager.archivedItems.value.size)
         negative.delete()
@@ -141,7 +141,7 @@ class OfflineMediaManagerTest {
         manager.deleteArchive(media)
 
         assertTrue(manager.archivedItems.value.isEmpty())
-        assertFalse(manager.negativeCache.value.containsKey(media.id))
+        assertFalse(manager.negativeCache.value.any { it.mediaId == media.id })
         assertFalse(files.names.contains(media.fileName))
         assertFalse(files.names.contains(media.thumbnailFileName))
         assertFalse(files.names.contains(requireNotNull(media.negativeVideoFileName)))

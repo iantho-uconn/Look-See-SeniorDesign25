@@ -76,15 +76,42 @@ fun SubscriptionPlans(
                     return
                 }
                 scope.launch {
-                    val confirmed = runCatching { service.confirm(confirmation) }
-                        .getOrDefault(false)
-                    isProcessing = false
-                    if (confirmed) {
-                        paymentStatusMessage = "Purchase successful."
-                        onAccountUpdated(update)
-                        onClose()
+                    val orderIdToCheck = currentOrderId ?: confirmation.orderId.orEmpty()
+                    val checkResult = if (orderIdToCheck.isNotBlank()) {
+                        service.waitForOrderConfirmation(orderIdToCheck)
                     } else {
-                        paymentStatusMessage = "Payment completed, but account confirmation failed. Refresh before retrying."
+                        OrderCheckResult.Pending
+                    }
+                    when (checkResult) {
+                        is OrderCheckResult.Confirmed -> {
+                            val finalUpdate = update.copy(
+                                planCents = checkResult.activePlanCents ?: update.planCents,
+                                planYears = checkResult.activePlanYears ?: update.planYears,
+                            )
+                            isProcessing = false
+                            currentOrderId = null
+                            paymentStatusMessage = "Purchase successful."
+                            onAccountUpdated(finalUpdate)
+                            onClose()
+                        }
+                        is OrderCheckResult.Rejected -> {
+                            isProcessing = false
+                            currentOrderId = null
+                            paymentStatusMessage = checkResult.message
+                        }
+                        OrderCheckResult.Pending -> {
+                            val fallbackConfirmed = runCatching { service.confirm(confirmation) }
+                                .getOrDefault(false)
+                            isProcessing = false
+                            if (fallbackConfirmed) {
+                                currentOrderId = null
+                                paymentStatusMessage = "Purchase successful."
+                                onAccountUpdated(update)
+                                onClose()
+                            } else {
+                                paymentStatusMessage = "Checkout completed. LookSee is still confirming your purchase. Please check again shortly."
+                            }
+                        }
                     }
                 }
             }
@@ -125,17 +152,22 @@ fun SubscriptionPlans(
             try {
                 when (val preparation = service.prepare(request)) {
                     is CheckoutPreparation.Ready -> {
+                        val serverOrderId = preparation.session.orderId ?: request.checkoutRequestId
+                        currentOrderId = serverOrderId
                         pendingUpdate = update.copy(
                             subscriptionId = preparation.session.subscriptionId,
                         )
                         pendingConfirm = confirmation.copy(
                             subscriptionId = preparation.session.subscriptionId,
+                            orderId = serverOrderId,
                         )
                         presentCheckoutSession(context, paymentSheet, preparation.session)
                     }
-                    CheckoutPreparation.TrialStarted -> {
+                    CheckoutPreparation.TrialStarted,
+                    is CheckoutPreparation.Confirmed -> {
                         isProcessing = false
-                        paymentStatusMessage = "Trial activated successfully."
+                        currentOrderId = null
+                        paymentStatusMessage = "Purchase confirmed successfully."
                         onAccountUpdated(update)
                         onClose()
                     }

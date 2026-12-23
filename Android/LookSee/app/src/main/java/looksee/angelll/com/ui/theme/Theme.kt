@@ -8,9 +8,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 private val DarkColorScheme = darkColorScheme(
-    primary = AppleBlue,
+    primary = LookSeeBlue,
     secondary = GrayText,
-    tertiary = AppleBlue,
+    tertiary = LookSeeBlue,
     background = Color(0xFF000000), // iOS Dark Mode often pure black or very dark
     surface = DarkBackground,
     onPrimary = Color.White,
@@ -19,9 +19,9 @@ private val DarkColorScheme = darkColorScheme(
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = AppleBlue,
+    primary = LookSeeBlue,
     secondary = GrayText,
-    tertiary = AppleBlue,
+    tertiary = LookSeeBlue,
     background = Color(0xFFF2F2F7), // iOS Light Mode background
     surface = Color.White,
     onPrimary = Color.White,

@@ -35,7 +35,11 @@ data class LibraryLandmarksResponse(
 class LibraryServiceException(
     val statusCode: Int,
     val responseBody: String,
-) : Exception("Library API error $statusCode: $responseBody")
+    val headers: Map<String, String> = emptyMap(),
+) : Exception(
+    LookSeeFailure.http(statusCode, responseBody, "Load landmarks", "LIBRARY", headers).message
+        ?: "Library API error $statusCode"
+)
 
 /** Keeps the library synchronized with ModelSelector's active cluster. */
 class LibraryService internal constructor(
@@ -140,7 +144,7 @@ class LibraryService internal constructor(
                 ),
             )
             if (response.statusCode !in 200..299) {
-                throw LibraryServiceException(response.statusCode, response.bodyText)
+                throw LibraryServiceException(response.statusCode, response.bodyText, response.headers)
             }
             val decoded = gson.fromJson(
                 response.bodyText,

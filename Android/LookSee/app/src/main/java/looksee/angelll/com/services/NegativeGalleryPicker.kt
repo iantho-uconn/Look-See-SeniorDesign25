@@ -46,26 +46,24 @@ fun NegativeGalleryPicker(
                 val seconds = timeMs / 1000.0
                 retriever.release()
 
-                // 4. Equivalent of await MainActor.run { ... }
-                withContext(Dispatchers.Main) {
-                    if (seconds < 10.0) {
+                if (seconds < 10.0) {
+                    withContext(Dispatchers.Main) {
                         onInvalidDuration("Negative videos must be at least 10 seconds long.")
                         onDismiss()
-                    } else if (seconds > 15.0) {
+                    }
+                } else if (seconds > 15.0) {
+                    withContext(Dispatchers.Main) {
                         onInvalidDuration("Negative videos cannot be longer than 15 seconds.")
                         onDismiss()
-                    } else {
-                        // 5. Copy to temporary directory (FileManager equivalent)
-                        // We do this on the Main dispatcher right before returning, or you can keep it in IO
-                        val tempFile = File(context.cacheDir, "${UUID.randomUUID()}.mp4")
-
-                        // Safely copy the file byte-by-byte
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            FileOutputStream(tempFile).use { output ->
-                                input.copyTo(output)
-                            }
+                    }
+                } else {
+                    val tempFile = File(context.cacheDir, "${UUID.randomUUID()}.mp4")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(tempFile).use { output ->
+                            input.copyTo(output)
                         }
-
+                    } ?: throw IllegalStateException("Unable to open selected video.")
+                    withContext(Dispatchers.Main) {
                         onPicked(Uri.fromFile(tempFile))
                     }
                 }

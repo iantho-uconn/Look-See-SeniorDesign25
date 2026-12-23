@@ -307,6 +307,11 @@ private class OfflineMediaAutoUploadArchive(
     override fun negativeFile(media: ArchivedMedia): File? = manager.getNegativeVideoFile(media)
 
     override suspend fun delete(media: ArchivedMedia) = manager.deleteArchive(media)
+    override suspend fun deleteCompleted(media: ArchivedMedia) = manager.deleteArchive(media, isCompletedUpload = true)
+    override suspend fun prepareUploadId(media: ArchivedMedia, landmarkId: String) = manager.prepareUploadId(media, landmarkId)
+    override suspend fun recordPositiveCompletion(mediaId: String, landmarkId: String) = manager.recordPositiveCompletion(mediaId, landmarkId)
+    override suspend fun recordUploadFailure(mediaId: String, message: String, blocked: Boolean, report: String?) =
+        manager.recordUploadFailure(mediaId, message, blocked, report)
 }
 
 private class UploadServiceAutoUploader(
@@ -341,6 +346,8 @@ private class UploadServiceAutoUploader(
                 } else {
                     withContext(Dispatchers.IO) { file.readBytes() }
                 },
+                altitude = media.altitude,
+                verticalAccuracy = media.verticalAccuracy,
             )
         } finally {
             progressJob.cancel()
@@ -456,13 +463,18 @@ private class UrlConnectionAutoUploadStatsClient(
     private val gson: Gson = Gson(),
 ) : AutoUploadStatsClient {
     override suspend fun fetch(userId: String, idToken: String): AutoUploadUsageStats = withContext(Dispatchers.IO) {
+        val body = gson.toJson(mapOf("userId" to userId)).toByteArray(Charsets.UTF_8)
+        val securityHeaders = AppAttestService.buildSecurityHeaders(body)
         val connection = URL(USER_STATS_URL).openConnection() as HttpURLConnection
         try {
-            val body = gson.toJson(mapOf("userId" to userId)).toByteArray(Charsets.UTF_8)
             connection.requestMethod = "POST"
             connection.connectTimeout = TIMEOUT_MILLIS
             connection.readTimeout = TIMEOUT_MILLIS
             connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("Accept", "application/json")
+            securityHeaders.forEach { (key, value) ->
+                connection.setRequestProperty(key, value)
+            }
             if (idToken.isNotBlank()) {
                 val authHeader = if (idToken.startsWith("Bearer ", ignoreCase = true)) idToken else "Bearer $idToken"
                 connection.setRequestProperty("Authorization", authHeader)
@@ -624,6 +636,10 @@ internal interface AutoUploadArchive {
     fun positiveFile(media: ArchivedMedia): File
     fun negativeFile(media: ArchivedMedia): File?
     suspend fun delete(media: ArchivedMedia)
+    suspend fun deleteCompleted(media: ArchivedMedia) = delete(media)
+    suspend fun prepareUploadId(media: ArchivedMedia, landmarkId: String) {}
+    suspend fun recordPositiveCompletion(mediaId: String, landmarkId: String) {}
+    suspend fun recordUploadFailure(mediaId: String, message: String, blocked: Boolean, report: String? = null) {}
 }
 
 internal interface AutoUploadSessionProvider {
@@ -692,6 +708,7 @@ internal class AutoUploadQueueEngine(
 
         for (media in pending) {
             if (pauseGate.isPaused()) return AutoUploadRunResult.Paused(uploadedCount)
+            if (media.deletionBlocked == true) continue
 
             if (!session.hasActiveSubscription) {
                 events.onLimit(
@@ -713,7 +730,9 @@ internal class AutoUploadQueueEngine(
 
             val label = media.savedLabel?.takeIf { it.isNotBlank() } ?: media.title
             val requestedLandmarkId = media.landmarkId?.takeIf { it.isNotBlank() }
+                ?: media.queueLandmarkId?.takeIf { it.isNotBlank() }
                 ?: landmarkIdFactory()
+            archive.prepareUploadId(media, requestedLandmarkId)
 
             BusinessProcessingTracker.markProcessingNewData(
                 BusinessLandmark(landmarkId = requestedLandmarkId, label = label)
@@ -721,23 +740,27 @@ internal class AutoUploadQueueEngine(
 
             try {
                 report(media.id, label, uploadedCount, pending.size, 0.0)
-                val positive = positiveUploader.upload(
-                    media = media,
-                    file = archive.positiveFile(media),
-                    session = session,
-                    label = label,
-                    landmarkId = requestedLandmarkId,
-                ) { positiveProgress ->
-                    report(
-                        media.id,
-                        label,
-                        uploadedCount,
-                        pending.size,
-                        positiveProgress.coerceIn(0.0, 1.0) * POSITIVE_PROGRESS_WEIGHT,
-                    )
+                var finalLandmarkId = requestedLandmarkId
+                if (media.positiveUploadCompleted != true) {
+                    val positive = positiveUploader.upload(
+                        media = media,
+                        file = archive.positiveFile(media),
+                        session = session,
+                        label = label,
+                        landmarkId = requestedLandmarkId,
+                    ) { positiveProgress ->
+                        report(
+                            media.id,
+                            label,
+                            uploadedCount,
+                            pending.size,
+                            positiveProgress.coerceIn(0.0, 1.0) * POSITIVE_PROGRESS_WEIGHT,
+                        )
+                    }
+                    finalLandmarkId = positive.landmarkId ?: requestedLandmarkId
+                    archive.recordPositiveCompletion(media.id, finalLandmarkId)
                 }
 
-                val finalLandmarkId = positive.landmarkId ?: requestedLandmarkId
                 val negative = archive.negativeFile(media)
                 if (negative != null && negative.isFile) {
                     negativeUploader.upload(
@@ -757,7 +780,7 @@ internal class AutoUploadQueueEngine(
                 }
 
                 report(media.id, label, uploadedCount, pending.size, 1.0)
-                archive.delete(media)
+                archive.deleteCompleted(media)
                 val appContext = (events as? WorkManagerAutoUploadEvents)?.context
                 if (appContext != null) {
                     AndroidAutoUploadNotifier.clearStuckReminder(appContext)
@@ -768,8 +791,16 @@ internal class AutoUploadQueueEngine(
                 }
                 events.onUploadSucceeded(label)
             } catch (error: Throwable) {
-                Log.e("LookSee_UploadQueue", "Failed item=${media.id}: ${error.message}", error)
-                return failureResult(uploadedCount, error)
+                val failure = if (error is LookSeeFailure) error else LookSeeFailure.local(error, "Upload media", "QUEUE")
+                archive.recordUploadFailure(
+                    mediaId = media.id,
+                    message = failure.message ?: error.message ?: "Upload failed.",
+                    blocked = failure.blocked,
+                    report = failure.report,
+                )
+                Log.e("LookSee_UploadQueue", "Failed item=${media.id}: ${failure.message}", error)
+                if (failure.blocked) continue
+                return failureResult(uploadedCount, failure)
             }
         }
 
@@ -814,6 +845,11 @@ internal fun Throwable.isRetryableAutoUploadFailure(): Boolean = when (this) {
     is SocketException,
         -> true
 
+    is LookSeeFailure -> !blocked && (
+        code.contains("-408-") || code.contains("-429-") ||
+            code.contains("-500-") || code.contains("-502-") || code.contains("-503-") || code.contains("-504-") ||
+            code.contains("-NET")
+        )
     is PositiveUploadError.BadStatus -> code == 408 || code == 429 || code >= 500
     is HardNegativeUploadError.BadStatus -> code == 408 || code == 429 || code >= 500
     is AutoUploadStatsException -> statusCode == 408 || statusCode == 429 || statusCode >= 500

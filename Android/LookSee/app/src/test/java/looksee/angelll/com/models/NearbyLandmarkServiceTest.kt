@@ -46,7 +46,7 @@ class NearbyLandmarkServiceTest {
     }
 
     @Test
-    fun failedRefreshClearsStaleNearbyItemsAndPublishesError(): Unit = runBlocking {
+    fun failedRefreshPreservesExistingNearbyItemsAndPublishesError(): Unit = runBlocking {
         val http = RecordingBusinessHttpClient(
             jsonResponse(
                 """{"items":[{"landmarkId":"old","label":"Old","shortDescription":"","latitude":0.0,"longitude":0.0,"distanceMeters":1.0,"promotionEnabled":false}],"count":1,"radiusMeters":100.0}""",
@@ -58,7 +58,7 @@ class NearbyLandmarkServiceTest {
 
         service.fetchNearby(0.0, 0.0)
 
-        assertTrue(service.items.value.isEmpty())
+        assertEquals(listOf("old"), service.items.value.map { it.landmarkId })
         assertTrue(service.errorMessage.value.orEmpty().contains("503"))
         assertFalse(service.isLoading.value)
     }

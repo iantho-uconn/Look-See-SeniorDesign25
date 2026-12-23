@@ -31,11 +31,13 @@ import looksee.angelll.com.viewmodels.AuthViewModel
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import looksee.angelll.com.models.AppAttestService
+import looksee.angelll.com.models.LookSeeFailure
 
 enum class MapReportReason(val displayName: String, val icon: ImageVector, val color: Color) {
     INAPPROPRIATE("Inappropriate content", Icons.Default.Security, Color(0xFFFFA500)),
     OWNERSHIP("Landmark ownership issue", Icons.Default.PersonSearch, Color(0xFF800080)),
-    COPYRIGHT("Copyright / DMCA", Icons.Default.Copyright, Color(0xFF007AFF)),
+    COPYRIGHT("Copyright / DMCA", Icons.Default.Copyright, Color(0xFF387DFF)),
     OTHER("Other / Custom Issue", Icons.Default.TextSnippet, Color.Gray)
 }
 
@@ -59,7 +61,7 @@ fun MapReportSheet(
     
     val maxDescLength = 3000
     val maxTitleLength = 100
-    val primaryColor = Color(0xFF387DFF) // AppleBlue equivalent
+    val primaryColor = Color(0xFF387DFF) // LookSeeBlue
     
     val isFormValid = remember(selectedReason, customTitle, customExplanation) {
         val reason = selectedReason ?: return@remember false
@@ -193,24 +195,32 @@ fun MapReportSheet(
                                     }
                                     
                                     coroutineScope.launch {
-                                        withContext(Dispatchers.IO) {
+                                        val ok = withContext(Dispatchers.IO) {
+                                            var conn: HttpURLConnection? = null
                                             try {
+                                                val bytes = payload.toString().toByteArray(Charsets.UTF_8)
+                                                val securityHeaders = AppAttestService.buildSecurityHeaders(bytes)
                                                 val url = URL("https://d11vl3v9w133rh.cloudfront.net/support/report")
-                                                val conn = url.openConnection() as HttpURLConnection
-                                                conn.requestMethod = "POST"
-                                                conn.setRequestProperty("Content-Type", "application/json")
-                                                conn.doOutput = true
-                                                val bytes = payload.toString().toByteArray()
-                                                conn.outputStream.write(bytes)
-                                                if (conn.responseCode in 200..299) {
-                                                    reportSuccess = true
+                                                conn = (url.openConnection() as HttpURLConnection).apply {
+                                                    requestMethod = "POST"
+                                                    connectTimeout = 15_000
+                                                    readTimeout = 15_000
+                                                    setRequestProperty("Content-Type", "application/json")
+                                                    setRequestProperty("Accept", "application/json")
+                                                    securityHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+                                                    doOutput = true
                                                 }
-                                                conn.disconnect()
+                                                conn.outputStream.use { it.write(bytes) }
+                                                conn.responseCode in 200..299
                                             } catch (e: Exception) {
                                                 e.printStackTrace()
+                                                false
+                                            } finally {
+                                                conn?.disconnect()
                                             }
-                                            isSubmitting = false
                                         }
+                                        if (ok) reportSuccess = true
+                                        isSubmitting = false
                                     }
                                 },
                                 enabled = isFormValid && !isSubmitting,

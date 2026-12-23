@@ -346,7 +346,7 @@ fun HistoryDetailSheet(
 
     val resolvedTitle = liveInfo?.displayName?.trim()?.takeIf { it.isNotEmpty() }
         ?: item.effectiveDisplayName.ifBlank { "Landmark" }
-    val resolvedThumbUrl = liveInfo?.resolvedThumbnailUrl ?: item.resolvedThumbnailUrl
+    val resolvedThumbUrl = rewriteHistoryMediaUrl(liveInfo?.resolvedThumbnailUrl ?: item.resolvedThumbnailUrl)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -470,10 +470,11 @@ fun HistoryDetailSheet(
                     if (activePromo.description.isNotBlank()) {
                         Text(activePromo.description, fontSize = 14.sp, color = Color.White.copy(alpha = 0.8f))
                     }
-                    if (!activePromo.imageUrl.isNullOrBlank()) {
+                    val promoImageUrl = rewriteHistoryMediaUrl(activePromo.imageUrl)
+                    if (!promoImageUrl.isNullOrBlank()) {
                         AsyncImage(
                             model = ImageRequest.Builder(context)
-                                .data(activePromo.imageUrl)
+                                .data(promoImageUrl)
                                 .crossfade(true)
                                 .build(),
                             contentDescription = activePromo.name,
@@ -548,4 +549,11 @@ private fun parseIsoDate(isoString: String): Date? {
     } catch (_: Exception) {
         null
     }
+}
+
+private fun rewriteHistoryMediaUrl(raw: String?): String? {
+    val cleaned = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return cleaned
+        .replace("looksee-app-uploads.s3.us-east-1.amazonaws.com", "d1fjsmhmay9z6x.cloudfront.net")
+        .replace("looksee-app-uploads.s3.amazonaws.com", "d1fjsmhmay9z6x.cloudfront.net")
 }

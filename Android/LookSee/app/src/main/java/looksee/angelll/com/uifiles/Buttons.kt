@@ -1,5 +1,8 @@
 package looksee.angelll.com.uifiles
 
+import looksee.angelll.com.models.ModelService
+import looksee.angelll.com.models.ModelState
+
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -10,6 +13,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -53,7 +57,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import looksee.angelll.com.detection.LocationManager
 import looksee.angelll.com.models.*
-import looksee.angelll.com.ui.theme.AppleBlue
+import looksee.angelll.com.ui.theme.LookSeeBlue
 import looksee.angelll.com.ui.theme.DarkBackground
 import looksee.angelll.com.viewmodels.AuthState
 import looksee.angelll.com.viewmodels.AuthViewModel
@@ -151,6 +155,11 @@ fun ButtonsScreen(
                 longitude = fix.longitude
             )
             ModelAutoRefreshService.shared(context).start()
+            val modelServiceForAutoLoad = ModelService.shared(context)
+            val currentModelState = modelServiceForAutoLoad.state.value
+            if (currentModelState is ModelState.NotLoaded || currentModelState is ModelState.Failed) {
+                modelServiceForAutoLoad.loadModels(latitude = fix.latitude, longitude = fix.longitude)
+            }
         }
     }
 
@@ -177,7 +186,7 @@ fun ButtonsScreen(
     }
 
     fun checkForGlobalNotifications() {
-        if (!vm.isSignedIn || hasShownNotificationThisSession) return
+        if (!isBusinessMode || !vm.isSignedIn || hasShownNotificationThisSession) return
 
         coroutineScope.launch {
             val silentVM = BusinessLandmarksViewModel()
@@ -394,7 +403,8 @@ fun ButtonsScreen(
                         modifier = Modifier
                             .width(320.dp)
                             .clip(CircleShape)
-                            .background(DarkBackground.copy(alpha = 0.8f))
+                            .background(DarkBackground.copy(alpha = 0.85f))
+                            .border(0.5.dp, Color.White.copy(alpha = 0.16f), CircleShape)
                             .padding(horizontal = 8.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
@@ -488,7 +498,7 @@ fun ButtonsScreen(
                     .zIndex(200f),
                 contentAlignment = Alignment.Center
             ) {
-                PopUp()
+                PopUp(userEmail = vm.userEmail.takeIf { it.isNotBlank() })
             }
         }
 
@@ -511,8 +521,8 @@ fun ButtonsScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(24.dp)
                     ) {
-                        Box(modifier = Modifier.size(70.dp).background(AppleBlue.copy(alpha = 0.15f), CircleShape), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.ArrowCircleUp, contentDescription = null, tint = AppleBlue, modifier = Modifier.size(32.dp))
+                        Box(modifier = Modifier.size(70.dp).background(LookSeeBlue.copy(alpha = 0.15f), CircleShape), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.ArrowCircleUp, contentDescription = null, tint = LookSeeBlue, modifier = Modifier.size(32.dp))
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(if (vm.isSignedIn) "Upgrade to upload" else "Sign up to upload", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -530,7 +540,7 @@ fun ButtonsScreen(
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth().height(56.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = AppleBlue),
+                                colors = ButtonDefaults.buttonColors(containerColor = LookSeeBlue),
                                 shape = RoundedCornerShape(16.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -574,13 +584,13 @@ fun ButtonsScreen(
                         verticalArrangement = Arrangement.spacedBy(24.dp)
                     ) {
                         if (currentTab == 0) {
-                            Icon(Icons.Default.CenterFocusStrong, contentDescription = null, tint = AppleBlue, modifier = Modifier.size(70.dp))
+                            Icon(Icons.Default.CenterFocusStrong, contentDescription = null, tint = LookSeeBlue, modifier = Modifier.size(70.dp))
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("How to Scan", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                 Text("Point your camera at a landmark. Keep the object well-lit and steady. LookSee will identify it automatically.", fontSize = 16.sp, color = Color.Gray, textAlign = TextAlign.Center)
                             }
                         } else {
-                            Icon(Icons.Default.Map, contentDescription = null, tint = AppleBlue, modifier = Modifier.size(60.dp))
+                            Icon(Icons.Default.Map, contentDescription = null, tint = LookSeeBlue, modifier = Modifier.size(60.dp))
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("Explore the Map", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                 Text("Find valid landmarks around you to scan. Use the search bar or filters to narrow down locations.", fontSize = 16.sp, color = Color.Gray, textAlign = TextAlign.Center)
@@ -646,10 +656,10 @@ fun RowScope.TabButton(title: String, icon: ImageVector, isSelected: Boolean, is
         }
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            Icon(icon, contentDescription = null, tint = if (isLocked) Color.DarkGray else if (isSelected) AppleBlue else Color.Gray, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = null, tint = if (isLocked) Color.DarkGray else if (isSelected) LookSeeBlue else Color.Gray, modifier = Modifier.size(22.dp))
             if (isLocked) Icon(Icons.Default.Lock, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(10.dp).offset(x = 8.dp, y = (-4).dp))
         }
-        Text(title, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (isLocked) Color.DarkGray else if (isSelected) AppleBlue else Color.Gray)
-        if (isSelected && !isLocked) Box(modifier = Modifier.padding(top = 4.dp).size(width = 24.dp, height = 3.dp).background(AppleBlue, CircleShape))
+        Text(title, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (isLocked) Color.DarkGray else if (isSelected) LookSeeBlue else Color.Gray)
+        if (isSelected && !isLocked) Box(modifier = Modifier.padding(top = 4.dp).size(width = 24.dp, height = 3.dp).background(LookSeeBlue, CircleShape))
     }
 }

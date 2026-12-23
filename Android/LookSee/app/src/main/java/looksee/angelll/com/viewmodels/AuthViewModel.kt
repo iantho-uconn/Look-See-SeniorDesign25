@@ -1,5 +1,8 @@
 package looksee.angelll.com.viewmodels
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+
 import android.app.Application
 import android.content.Context
 import android.util.Base64
@@ -28,6 +31,7 @@ import looksee.angelll.com.models.UploadHelper
 import looksee.angelll.com.models.normalizeLookSeeMediaUrl
 import looksee.angelll.com.services.LookSeeFirebaseMessagingService
 import org.json.JSONObject
+import looksee.angelll.com.models.SharedPreferencesBusinessLandmarkCache
 
 class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -44,11 +48,19 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     var activeLandmarksCount by mutableIntStateOf(0)
     var hasActiveSubscription by mutableStateOf(false)
     var stripeSubscriptionId by mutableStateOf("")
+    private var subscriptionStatusUserId by mutableStateOf<String?>(null)
+    val hasVerifiedSubscriptionStatus: Boolean
+        get() = isSignedIn && userId.isNotEmpty() && subscriptionStatusUserId == userId
 
     private var lastStatsFetchTime = 0L
 
     var activePlanCents by mutableIntStateOf(0)
     var activePlanYears by mutableIntStateOf(0)
+    var subscriptionExpiresAt by mutableStateOf(0L)
+    var renewalCancellationConfirmed by mutableStateOf(false)
+    var isCancellingSubscription by mutableStateOf(false)
+    var cancellationError by mutableStateOf("")
+    var cancellationMessage by mutableStateOf("")
 
     // Personal User Identity
     var username by mutableStateOf("")
@@ -68,6 +80,17 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     var storeBio by mutableStateOf("")
     var storeLogoUrl by mutableStateOf("")
 
+    private fun JSONObject.optCleanString(key: String): String {
+        if (isNull(key)) return ""
+        val value = optString(key, "").trim()
+        return if (value.equals("null", ignoreCase = true)) "" else value
+    }
+
+    private fun String?.cleanCachedValue(): String {
+        val value = this?.trim().orEmpty()
+        return if (value.equals("null", ignoreCase = true)) "" else value
+    }
+
     private val statsPrefs by lazy {
         getApplication<Application>().getSharedPreferences("LookSeeUserStatsCache", Context.MODE_PRIVATE)
     }
@@ -85,15 +108,17 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         stripeSubscriptionId = statsPrefs.getString("${prefix}stripeSubscriptionId", stripeSubscriptionId).orEmpty()
         activePlanCents = statsPrefs.getInt("${prefix}activePlanCents", activePlanCents)
         activePlanYears = statsPrefs.getInt("${prefix}activePlanYears", activePlanYears)
+        subscriptionExpiresAt = statsPrefs.getLong("${prefix}subscriptionExpiresAt", subscriptionExpiresAt)
+        renewalCancellationConfirmed = statsPrefs.getBoolean("${prefix}cancelAtPeriodEnd", renewalCancellationConfirmed)
 
         statsPrefs.getString("${prefix}username", null)?.takeIf { it.isNotEmpty() }?.let { username = it }
-        statsPrefs.getString("${prefix}profileImageUrl", null)?.takeIf { it.isNotEmpty() }?.let { profileImageUrl = it }
+        profileImageUrl = statsPrefs.getString("${prefix}profileImageUrl", null).cleanCachedValue()
         statsPrefs.getString("${prefix}storeName", null)?.takeIf { it.isNotEmpty() }?.let { storeName = it }
         statsPrefs.getString("${prefix}phoneNumber", null)?.takeIf { it.isNotEmpty() }?.let { phoneNumber = it }
         statsPrefs.getString("${prefix}storeWebsite", null)?.takeIf { it.isNotEmpty() }?.let { storeWebsite = it }
         statsPrefs.getString("${prefix}storeAddress", null)?.takeIf { it.isNotEmpty() }?.let { storeAddress = it }
         statsPrefs.getString("${prefix}storeBio", null)?.takeIf { it.isNotEmpty() }?.let { storeBio = it }
-        statsPrefs.getString("${prefix}storeLogoUrl", null)?.takeIf { it.isNotEmpty() }?.let { storeLogoUrl = it }
+        storeLogoUrl = statsPrefs.getString("${prefix}storeLogoUrl", null).cleanCachedValue()
         if (userEmail.isEmpty()) {
             statsPrefs.getString("${prefix}userEmail", null)?.takeIf { it.isNotEmpty() }?.let { userEmail = it }
         }
@@ -113,6 +138,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             .putString("${prefix}stripeSubscriptionId", stripeSubscriptionId)
             .putInt("${prefix}activePlanCents", activePlanCents)
             .putInt("${prefix}activePlanYears", activePlanYears)
+            .putLong("${prefix}subscriptionExpiresAt", subscriptionExpiresAt)
+            .putBoolean("${prefix}cancelAtPeriodEnd", renewalCancellationConfirmed)
             .putString("${prefix}username", username)
             .putString("${prefix}profileImageUrl", profileImageUrl)
             .putString("${prefix}storeName", storeName)
@@ -131,7 +158,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             listOf(
                 "hasCache", "userEmail", "tokenBalance", "activeLandmarksCount",
                 "hasActiveSubscription", "stripeSubscriptionId", "activePlanCents",
-                "activePlanYears", "username", "profileImageUrl", "storeName",
+                "activePlanYears", "subscriptionExpiresAt", "cancelAtPeriodEnd", "username", "profileImageUrl", "storeName",
                 "phoneNumber", "storeWebsite", "storeAddress", "storeBio", "storeLogoUrl"
             ).forEach { editor.remove("$prefix$it") }
         }
@@ -224,7 +251,12 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     } catch (_: Exception) {}
                 }
 
-                initDatabaseRow(emailToSave = normalizedEmail)
+                coroutineScope {
+                    val dbJob = async { initDatabaseRow(emailToSave = normalizedEmail) }
+                    val detailsJob = async { fetchUserDetails() }
+                    dbJob.await()
+                    detailsJob.await()
+                }
 
                 if (pendingUsernameToSave.isNotEmpty()) {
                     val resultIdentity = updateUserIdentity(
@@ -236,7 +268,6 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                fetchUserDetails()
                 fetchUserUsageStats(force = true)
                 syncPushToken()
                 true
@@ -332,6 +363,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             clearCachedStats(previousUserId)
+            runCatching { SharedPreferencesBusinessLandmarkCache(getApplication()).clear() }
             getApplication<Application>()
                 .getSharedPreferences("LookSeePrefs", Context.MODE_PRIVATE)
                 .edit()
@@ -346,8 +378,13 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 activeLandmarksCount = 0
                 hasActiveSubscription = false
                 stripeSubscriptionId = ""
+                subscriptionStatusUserId = null
                 activePlanCents = 0
                 activePlanYears = 0
+                subscriptionExpiresAt = 0L
+                renewalCancellationConfirmed = false
+                cancellationError = ""
+                cancellationMessage = ""
                 username = ""
                 profileImageUrl = ""
                 scanHistory = emptyList()
@@ -540,6 +577,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     fetchedTier.equals("business", ignoreCase = true) || fetchedStripeId.isNotEmpty()
                 }
                 hasActiveSubscription = isSubscribedOnBackend
+                subscriptionStatusUserId = if (json.has("hasActiveSubscription")) requestedUserId else null
 
                 if (json.has("isFreeTrial") && userEmail.isNotEmpty()) {
                     val prefs = getApplication<Application>().getSharedPreferences("LookSeePrefs", Context.MODE_PRIVATE)
@@ -548,20 +586,26 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
                 activePlanCents = fetchedPlanCents
                 activePlanYears = fetchedPlanYears
+                if (json.has("subscriptionExpiresAt")) {
+                    subscriptionExpiresAt = json.optLong("subscriptionExpiresAt", 0L)
+                }
+                if (json.has("cancelAtPeriodEnd")) {
+                    renewalCancellationConfirmed = json.optBoolean("cancelAtPeriodEnd", false)
+                }
 
                 if (fetchedStripeId.isNotEmpty()) {
                     stripeSubscriptionId = fetchedStripeId
                 }
 
-                json.optString("username", "").takeIf { it.isNotEmpty() }?.let { username = it }
-                json.optString("profileImageUrl", "").takeIf { it.isNotEmpty() }?.let { profileImageUrl = it }
+                json.optCleanString("username").takeIf { it.isNotEmpty() }?.let { username = it }
+                json.optCleanString("profileImageUrl").takeIf { it.isNotEmpty() }?.let { profileImageUrl = it }
 
-                json.optString("storeName", "").takeIf { it.isNotEmpty() }?.let { storeName = it }
-                json.optString("phoneNumber", "").takeIf { it.isNotEmpty() }?.let { phoneNumber = it }
-                json.optString("storeWebsite", "").takeIf { it.isNotEmpty() }?.let { storeWebsite = it }
-                json.optString("storeAddress", "").takeIf { it.isNotEmpty() }?.let { storeAddress = it }
-                json.optString("storeBio", "").takeIf { it.isNotEmpty() }?.let { storeBio = it }
-                json.optString("storeLogoUrl", "").takeIf { it.isNotEmpty() }?.let { storeLogoUrl = it }
+                json.optCleanString("storeName").takeIf { it.isNotEmpty() }?.let { storeName = it }
+                json.optCleanString("phoneNumber").takeIf { it.isNotEmpty() }?.let { phoneNumber = it }
+                json.optCleanString("storeWebsite").takeIf { it.isNotEmpty() }?.let { storeWebsite = it }
+                json.optCleanString("storeAddress").takeIf { it.isNotEmpty() }?.let { storeAddress = it }
+                json.optCleanString("storeBio").takeIf { it.isNotEmpty() }?.let { storeBio = it }
+                if (json.has("storeLogoUrl")) { storeLogoUrl = json.optCleanString("storeLogoUrl") }
 
                 persistCurrentStatsCache()
             }
@@ -572,33 +616,111 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun cancelSubscription(): Boolean {
-        if (userId.isEmpty()) return false
-        val url = "https://d11vl3v9w133rh.cloudfront.net/checkout"
+    suspend fun deleteAccount(): Pair<Boolean, String?> {
+        val idToken = fetchIdToken()
+        if (idToken.isBlank()) {
+            return Pair(false, "Your session expired. Please sign in again and retry.")
+        }
+        val (code, data) = makeHttpRequest(
+            method = "POST",
+            urlStr = "https://d11vl3v9w133rh.cloudfront.net/account/delete",
+            body = JSONObject(),
+            idToken = idToken,
+            readTimeoutMillis = 60_000,
+        )
+        if (code in 200..299) {
+            return Pair(true, null)
+        }
+        val serverMsg = runCatching {
+            val json = JSONObject(data.orEmpty())
+            json.optString("error").takeIf { it.isNotBlank() }
+                ?: json.optString("message").takeIf { it.isNotBlank() }
+        }.getOrNull()
+        if (!serverMsg.isNullOrBlank()) {
+            return Pair(false, serverMsg)
+        }
+        val fallback = if (code > 0) {
+            "Could not delete account (HTTP $code). Please try again."
+        } else {
+            "Network error while deleting account. Please check your connection and try again."
+        }
+        return Pair(false, fallback)
+    }
 
-        val body = JSONObject().apply {
-            put("purchaseType", "cancel_subscription")
-            put("userId", userId)
-            put("subscriptionId", stripeSubscriptionId)
+    suspend fun cancelSubscription(): Boolean {
+        if (isCancellingSubscription) return false
+        withContext(Dispatchers.Main) {
+            cancellationError = ""
+            cancellationMessage = ""
+        }
+        val requestedUserId = userId
+        if (!isSignedIn || requestedUserId.isEmpty()) {
+            withContext(Dispatchers.Main) {
+                cancellationError = "Please sign in again before canceling renewal."
+            }
+            return false
         }
 
-        val (code, _) = makePostRequest(url, body)
-        return if (code == 200) {
-            withContext(Dispatchers.Main) {
-                hasActiveSubscription = false
-                stripeSubscriptionId = ""
-                activePlanCents = 0
-                activePlanYears = 0
+        withContext(Dispatchers.Main) { isCancellingSubscription = true }
+        try {
+            val url = "https://d11vl3v9w133rh.cloudfront.net/checkout"
+            val body = JSONObject().apply {
+                put("purchaseType", "cancel_subscription")
+                put("userId", requestedUserId)
+            }
+            val (code, data) = makeHttpRequest(
+                method = "POST",
+                urlStr = url,
+                body = body,
+                idToken = fetchIdToken(),
+                readTimeoutMillis = 45_000,
+            )
+            if (!isSignedIn || userId != requestedUserId) return false
 
-                val prefs = getApplication<Application>().getSharedPreferences("LookSeePrefs", Context.MODE_PRIVATE)
-                prefs.edit().putBoolean("isFreeTrial_$userEmail", false).apply()
+            val json = runCatching { JSONObject(data.orEmpty()) }.getOrNull()
+            if (code != 200) {
+                val detail = json?.optString("error")?.takeIf { it.isNotBlank() }
+                    ?: json?.optString("message")?.takeIf { it.isNotBlank() }
+                withContext(Dispatchers.Main) {
+                    cancellationError = detail ?: if (code > 0) {
+                        "Cancellation was not confirmed (HTTP $code). Please try again."
+                    } else {
+                        "We couldn't confirm cancellation. Check your connection and retry; the first request may already have reached billing."
+                    }
+                }
+                Log.e("AuthViewModel", "❌ Failed to cancel subscription ($code): $data")
+                return false
+            }
+
+            val success = json?.optBoolean("success", false) == true
+            val hasExpiry = json != null && json.has("subscriptionExpiresAt")
+            val message = json?.optString("message", "").orEmpty()
+            if (!success || !hasExpiry || message.isBlank()) {
+                withContext(Dispatchers.Main) {
+                    cancellationError = "The server did not confirm the cancellation result. Please refresh and try again."
+                }
+                return false
+            }
+
+            val cancelAtEnd = json!!.optBoolean("cancelAtPeriodEnd", true)
+            val expiry = json.optLong("subscriptionExpiresAt", 0L)
+            withContext(Dispatchers.Main) {
+                subscriptionExpiresAt = expiry
+                renewalCancellationConfirmed = cancelAtEnd
+                cancellationMessage = message
                 persistCurrentStatsCache()
             }
             fetchUserUsageStats(force = true)
-            true
-        } else {
-            Log.e("AuthViewModel", "❌ Failed to cancel subscription ($code)")
-            false
+            return isSignedIn && userId == requestedUserId
+        } catch (e: Exception) {
+            if (isSignedIn && userId == requestedUserId) {
+                withContext(Dispatchers.Main) {
+                    cancellationError = "We couldn't confirm cancellation. Check your connection and retry; the first request may already have reached billing."
+                }
+            }
+            return false
+        } finally {
+            withContext(Dispatchers.Main) { isCancellingSubscription = false }
         }
     }
 
@@ -669,8 +791,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         return if (code in 200..299 && data != null) {
             val json = JSONObject(data)
             withContext(Dispatchers.Main) {
-                json.optString("username", "").takeIf { it.isNotEmpty() }?.let { username = it }
-                json.optString("profileImageUrl", "").takeIf { it.isNotEmpty() }?.let { profileImageUrl = it }
+                json.optCleanString("username").takeIf { it.isNotEmpty() }?.let { username = it }
+                json.optCleanString("profileImageUrl").takeIf { it.isNotEmpty() }?.let { profileImageUrl = it }
                 persistCurrentStatsCache()
             }
             Log.i("AuthViewModel", "✅ Lambda Successfully Saved Profile Data!")
@@ -727,7 +849,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         val (code, data) = makePostRequest(url, body)
         return if (code in 200..299) {
             val json = data?.let { JSONObject(it) }
-            val newLogoUrl = json?.optString("logoUrl", "")
+            val newLogoUrl = json?.optCleanString("logoUrl")
 
             withContext(Dispatchers.Main) {
                 storeName = storeNameInput
@@ -885,7 +1007,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         method: String,
         urlStr: String,
         body: JSONObject? = null,
-        idToken: String? = null
+        idToken: String? = null,
+        readTimeoutMillis: Int = 20_000
     ): Pair<Int, String?> = withContext(Dispatchers.IO) {
         var conn: HttpURLConnection? = null
         try {
@@ -897,7 +1020,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 15_000
-                readTimeout = 20_000
+                readTimeout = readTimeoutMillis
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")
                 if (!idToken.isNullOrEmpty()) {

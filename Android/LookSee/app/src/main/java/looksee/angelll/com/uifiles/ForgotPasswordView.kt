@@ -46,7 +46,7 @@ fun ForgotPasswordView(
 
     val coroutineScope = rememberCoroutineScope()
 
-    val cleanedUsername = username.trim()
+    val cleanedUsername = username.trim().lowercase()
 
     val canSubmit = if (awaitingCode) {
         cleanedUsername.isNotEmpty() && confirmationCode.trim().isNotEmpty() && newPassword.isNotEmpty() && confirmedPassword.isNotEmpty()
@@ -78,8 +78,9 @@ fun ForgotPasswordView(
                     if (result.nextStep.resetPasswordStep.name == "DONE") {
                         resetCompleted = true
                     } else {
+                        confirmationCode = ""
                         awaitingCode = true
-                        statusMessage = "A password-reset code was sent to your verified email."
+                        statusMessage = "If your account can receive a reset code, check your email."
                     }
                 } catch (e: Exception) {
                     isError = true
@@ -120,13 +121,13 @@ fun ForgotPasswordView(
                 title = { Text("Forgot Password", color = Color.White) },
                 navigationIcon = {
                     TextButton(onClick = onDismiss, enabled = !isWorking) {
-                        Text("Cancel", color = Color(0xFF007AFF))
+                        Text("Cancel", color = Color(0xFF387DFF))
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0F0F1A))
             )
         },
-        containerColor = Color.Black
+        containerColor = Color(0xFF0F0F1A)
     ) { paddingValues ->
         LazyColumn(
             modifier = Modifier
@@ -151,7 +152,7 @@ fun ForgotPasswordView(
                             Button(
                                 onClick = onDismiss,
                                 modifier = Modifier.fillMaxWidth().height(50.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF)),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF387DFF)),
                                 shape = RoundedCornerShape(16.dp)
                             ) {
                                 Text("Return to Sign In", fontWeight = FontWeight.Bold)
@@ -181,10 +182,13 @@ fun ForgotPasswordView(
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedTextColor = Color.White,
                                     unfocusedTextColor = Color.White,
-                                    focusedContainerColor = Color(0xFF2D2D3D),
-                                    unfocusedContainerColor = Color(0xFF2D2D3D),
-                                    focusedBorderColor = Color.Transparent,
-                                    unfocusedBorderColor = Color.Transparent
+                                    disabledTextColor = Color.White.copy(alpha = 0.5f),
+                                    focusedContainerColor = Color(0xFF2E2E3D),
+                                    unfocusedContainerColor = Color(0xFF2E2E3D),
+                                    disabledContainerColor = Color(0xFF2E2E3D).copy(alpha = 0.6f),
+                                    focusedBorderColor = Color(0xFF387DFF).copy(alpha = 0.5f),
+                                    unfocusedBorderColor = Color.Transparent,
+                                    disabledBorderColor = Color.Transparent
                                 )
                             )
 
@@ -200,8 +204,8 @@ fun ForgotPasswordView(
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedTextColor = Color.White,
                                         unfocusedTextColor = Color.White,
-                                        focusedContainerColor = Color(0xFF2D2D3D),
-                                        unfocusedContainerColor = Color(0xFF2D2D3D),
+                                        focusedContainerColor = Color(0xFF2E2E3D),
+                                        unfocusedContainerColor = Color(0xFF2E2E3D),
                                         focusedBorderColor = Color.Transparent,
                                         unfocusedBorderColor = Color.Transparent
                                     )
@@ -224,8 +228,8 @@ fun ForgotPasswordView(
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedTextColor = Color.White,
                                         unfocusedTextColor = Color.White,
-                                        focusedContainerColor = Color(0xFF2D2D3D),
-                                        unfocusedContainerColor = Color(0xFF2D2D3D),
+                                        focusedContainerColor = Color(0xFF2E2E3D),
+                                        unfocusedContainerColor = Color(0xFF2E2E3D),
                                         focusedBorderColor = Color.Transparent,
                                         unfocusedBorderColor = Color.Transparent
                                     )
@@ -248,8 +252,8 @@ fun ForgotPasswordView(
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedTextColor = Color.White,
                                         unfocusedTextColor = Color.White,
-                                        focusedContainerColor = Color(0xFF2D2D3D),
-                                        unfocusedContainerColor = Color(0xFF2D2D3D),
+                                        focusedContainerColor = Color(0xFF2E2E3D),
+                                        unfocusedContainerColor = Color(0xFF2E2E3D),
                                         focusedBorderColor = Color.Transparent,
                                         unfocusedBorderColor = Color.Transparent
                                     )
@@ -257,7 +261,7 @@ fun ForgotPasswordView(
                             }
                         }
                         Text(
-                            text = if (awaitingCode) "Enter the verification code Cognito sent to your email." else "We will send a password-reset code to the verified email on your account.",
+                            text = if (awaitingCode) "Enter the reset code from your email and choose a new password." else "We will send a password-reset code to the verified email on your account.",
                             color = Color.White.copy(alpha = 0.4f),
                             fontSize = 12.sp,
                             modifier = Modifier.padding(start = 16.dp, top = 4.dp)
@@ -272,7 +276,7 @@ fun ForgotPasswordView(
                             enabled = canSubmit && !isWorking,
                             modifier = Modifier.fillMaxWidth().height(56.dp),
                             shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF), disabledContainerColor = Color(0xFF007AFF).copy(alpha = 0.5f))
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF387DFF), disabledContainerColor = Color(0xFF387DFF).copy(alpha = 0.5f))
                         ) {
                             if (isWorking) {
                                 CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
@@ -287,7 +291,7 @@ fun ForgotPasswordView(
                                 enabled = !isWorking,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Send Another Code", color = Color(0xFF007AFF), fontWeight = FontWeight.SemiBold)
+                                Text("Send Another Code", color = Color(0xFF387DFF), fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }

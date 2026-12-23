@@ -59,8 +59,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import looksee.angelll.com.detection.Detector
 import looksee.angelll.com.models.*
-import looksee.angelll.com.ui.theme.AppleBlue
+import looksee.angelll.com.ui.theme.LookSeeBlue
 import looksee.angelll.com.viewmodels.AuthViewModel
+import android.content.Intent
 
 // Process-scoped coroutine scope so navigating back never cancels an in-flight Active/Inactive PATCH
 private val landmarkManagementScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -82,7 +83,7 @@ fun BusinessLandmarkDetailView(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    val primaryColor = AppleBlue
+    val primaryColor = LookSeeBlue
     val secondaryGrouped = Color(0xFF1C1C1E)
 
     val maxPositiveVideoDurationSeconds = 120.0
@@ -180,6 +181,13 @@ fun BusinessLandmarkDetailView(
     val initialNullPromotion: BusinessPromotion? = null
     var promotionPendingDelete by remember { mutableStateOf(initialNullPromotion) }
     var savingPromotionIds by remember { mutableStateOf(emptySet<String>()) }
+
+    // Moderation Appeal State
+    var showAppealDialog by remember { mutableStateOf(false) }
+    var appealDraftMessage by remember { mutableStateOf("") }
+    var isSubmittingAppeal by remember { mutableStateOf(false) }
+    var appealErrorMessage by remember { mutableStateOf(initialNullString) }
+    var appealSuccessMessage by remember { mutableStateOf(initialNullString) }
 
     // Delete State
     var showDeleteSheet by remember { mutableStateOf(false) }
@@ -686,6 +694,23 @@ fun BusinessLandmarkDetailView(
                 val bannerMessage: String
 
                 when {
+                    status == "REJECTED" -> {
+                        val reason = landmark.rejectionReason?.trim().orEmpty()
+                        bannerColor = Color(0xFFFF453A)
+                        bannerIcon = Icons.Default.Cancel
+                        bannerTitle = "REJECTED"
+                        bannerMessage = reason.ifEmpty {
+                            "This landmark was not approved. Review the details below to request a manual review or remove it."
+                        }
+                    }
+                    status == "APPEAL_PENDING" -> {
+                        val ticketId = landmark.appealTicketId?.trim().orEmpty()
+                        val ticketSuffix = if (ticketId.isNotEmpty()) " (Ref: $ticketId)" else ""
+                        bannerColor = Color(0xFFFF9F0A)
+                        bannerIcon = Icons.Default.HourglassBottom
+                        bannerTitle = "UNDER MANUAL REVIEW"
+                        bannerMessage = "Our team is reviewing your appeal$ticketSuffix. Your landmark token remains on hold until a decision is made."
+                    }
                     isProcessingNewData -> {
                         bannerColor = Color(0xFF64D2FF)
                         bannerIcon = Icons.Default.HourglassBottom
@@ -742,6 +767,127 @@ fun BusinessLandmarkDetailView(
                 }
             }
 
+            if (landmark.isModerationLocked) {
+                item {
+                    val reviewCompleted = landmark.isRejected && landmark.hasExhaustedAppeal
+                    val wasRefunded = landmark.tokenHoldStatus?.uppercase() == "REFUNDED"
+                    LookSeeCard(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        landmark.isAppealPending -> Icons.Default.CheckCircle
+                                        reviewCompleted -> Icons.Default.Lock
+                                        else -> Icons.Default.Info
+                                    },
+                                    contentDescription = null,
+                                    tint = if (landmark.isAppealPending) Color(0xFFFF9F0A) else Color(0xFFFF453A),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = when {
+                                        landmark.isAppealPending -> "Manual Review Submitted"
+                                        reviewCompleted -> "Manual Review Completed"
+                                        else -> "What Happens Next"
+                                    },
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+
+                            Text(
+                                text = if (reviewCompleted) {
+                                    (if (wasRefunded) "Your landmark token has been refunded. " else "") +
+                                        "Only one manual review is allowed per landmark. If you still need assistance, email looksee.support@informationoutpost.com or open Help & Support in Settings."
+                                } else {
+                                    "Your landmark token is on hold while this is unresolved. If you request a manual review and our team approves it, training will resume automatically at no extra cost."
+                                },
+                                fontSize = 14.sp,
+                                color = Color.Gray,
+                                lineHeight = 20.sp
+                            )
+
+                            val submittedNote = landmark.appealMessage?.trim().orEmpty()
+                            if (submittedNote.isNotEmpty() && landmark.isAppealPending) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("Your Note:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
+                                    Text(submittedNote, fontSize = 13.sp, color = Color.White)
+                                }
+                            }
+
+                            appealSuccessMessage?.let { msg ->
+                                Text(msg, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF32D74B))
+                            }
+
+                            if (landmark.isRejected) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    if (reviewCompleted) {
+                                        Button(
+                                            onClick = {
+                                                val mailUri = Uri.parse(
+                                                    "mailto:looksee.support@informationoutpost.com?subject=Landmark%20Review%20Follow-Up%20(${landmark.landmarkId})"
+                                                )
+                                                runCatching { context.startActivity(Intent(Intent.ACTION_SENDTO, mailUri)) }
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
+                                        ) {
+                                            Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Email Support", fontWeight = FontWeight.Bold, color = Color.White)
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                appealErrorMessage = null
+                                                appealDraftMessage = ""
+                                                showAppealDialog = true
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF9F0A))
+                                        ) {
+                                            Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Request Review", fontWeight = FontWeight.Bold, color = Color.White)
+                                        }
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            deleteConfirmationText = ""
+                                            deleteErrorMessage = null
+                                            showDeleteSheet = true
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFFFF453A).copy(alpha = 0.16f),
+                                            contentColor = Color(0xFFFF453A)
+                                        )
+                                    ) {
+                                        Text("Remove", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // MARK: - Header (Thumbnail, Label, Description, Website)
             item {
                 LookSeeCard(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -756,7 +902,7 @@ fun BusinessLandmarkDetailView(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(Color.White.copy(alpha = 0.08f))
                                 .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
-                                .clickable(enabled = !isUploadingThumbnail) {
+                                .clickable(enabled = !isUploadingThumbnail && !landmark.isModerationLocked) {
                                     thumbnailErrorMessage = null
                                     showEditThumbnailSheet = true
                                 },
@@ -852,7 +998,7 @@ fun BusinessLandmarkDetailView(
                                 thumbnailErrorMessage = null
                                 showEditThumbnailSheet = true
                             },
-                            enabled = !isUploadingThumbnail,
+                            enabled = !isUploadingThumbnail && !landmark.isModerationLocked,
                             colors = ButtonDefaults.buttonColors(containerColor = primaryColor.copy(alpha = 0.1f), contentColor = primaryColor),
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
@@ -967,25 +1113,64 @@ fun BusinessLandmarkDetailView(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("MANAGEMENT", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.Gray, modifier = Modifier.padding(horizontal = 20.dp))
+                    val isTrained = landmark.isAlreadyTrained
+                    val effectiveActive = isTrained && displayedIsActive
+                    val isEffectiveVisible = effectiveActive && displayedIsVisibleOnMap
+                    val activeTint = when {
+                        !isTrained -> Color.Gray
+                        effectiveActive -> Color(0xFF32D74B)
+                        else -> Color(0xFFFF453A)
+                    }
+                    val activeSubtitle = when {
+                        !isTrained -> "Not trained yet · Available once active"
+                        effectiveActive -> "Active · Scannable in AR"
+                        else -> "Inactive · Paused on AR & Map"
+                    }
+                    val mapTint = when {
+                        !isTrained -> Color.Gray
+                        isEffectiveVisible -> Color(0xFF32D74B)
+                        else -> Color(0xFFFF453A)
+                    }
+                    val mapSubtitle = when {
+                        !isTrained -> "Hidden from Map · Available once trained"
+                        isEffectiveVisible -> "Visible on Map"
+                        else -> "Hidden from Map"
+                    }
                     LookSeeCard(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().alpha(if (isTrained) 1f else 0.5f)
+                        ) {
                             Icon(
-                                imageVector = if (displayedIsActive) Icons.Default.CheckCircle else Icons.Default.PauseCircle,
+                                imageVector = when {
+                                    !isTrained -> Icons.Default.Schedule
+                                    effectiveActive -> Icons.Default.CheckCircle
+                                    else -> Icons.Default.Cancel
+                                },
                                 contentDescription = null,
-                                tint = if (displayedIsActive) Color(0xFF32D74B) else Color.Gray,
+                                tint = activeTint,
                                 modifier = Modifier.size(24.dp)
                             )
                             Spacer(Modifier.width(16.dp))
-                            Text(
-                                text = if (displayedIsActive) "Active Landmark" else "Inactive Landmark",
-                                color = if (displayedIsActive) Color(0xFF32D74B) else Color.Gray,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Active Landmark",
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = activeSubtitle,
+                                    color = activeTint,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                             Switch(
-                                checked = displayedIsActive,
+                                checked = effectiveActive,
+                                enabled = isTrained,
                                 onCheckedChange = { newVal ->
+                                    if (!isTrained) return@Switch
                                     displayedIsActive = newVal
                                     displayedIsVisibleOnMap = newVal
                                     scheduleManagementUpdate()
@@ -995,26 +1180,36 @@ fun BusinessLandmarkDetailView(
 
                         HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Color.Gray.copy(alpha = 0.2f))
 
-                        val isEffectiveVisible = displayedIsActive && displayedIsVisibleOnMap
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().alpha(if (displayedIsActive) 1f else 0.5f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().alpha(if (effectiveActive) 1f else 0.5f)
+                        ) {
                             Icon(
                                 imageVector = if (isEffectiveVisible) Icons.Default.Map else Icons.Default.VisibilityOff,
                                 contentDescription = null,
-                                tint = if (isEffectiveVisible) primaryColor else Color.Gray,
+                                tint = mapTint,
                                 modifier = Modifier.size(24.dp)
                             )
                             Spacer(Modifier.width(16.dp))
-                            Text(
-                                text = if (isEffectiveVisible) "Visible on Map" else "Hidden on Map",
-                                color = if (isEffectiveVisible) primaryColor else Color.Gray,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Map Visibility",
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = mapSubtitle,
+                                    color = mapTint,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                             Switch(
                                 checked = isEffectiveVisible,
-                                enabled = displayedIsActive,
+                                enabled = effectiveActive,
                                 onCheckedChange = { newVal ->
+                                    if (!effectiveActive) return@Switch
                                     displayedIsVisibleOnMap = newVal
                                     scheduleManagementUpdate()
                                 }
@@ -1531,7 +1726,7 @@ fun BusinessLandmarkDetailView(
                 ) {
                     Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text("Choose from Photo Library", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("Choose from Library", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
 
                 TextButton(
@@ -1589,13 +1784,19 @@ fun BusinessLandmarkDetailView(
                     colors = OutlinedTextFieldDefaults.colors(
                         unfocusedContainerColor = Color.Black,
                         focusedContainerColor = Color.Black,
+                        disabledContainerColor = Color.Black,
+                        focusedBorderColor = Color(0xFF387DFF),
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.45f),
+                        disabledBorderColor = Color.White.copy(alpha = 0.35f),
                         focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
+                        unfocusedTextColor = Color.White,
+                        disabledTextColor = Color.White.copy(alpha = 0.75f),
+                        disabledPlaceholderColor = Color.Gray
                     ),
                     shape = RoundedCornerShape(12.dp)
                 )
                 Spacer(Modifier.height(8.dp))
-                Text("This updates how the landmark's name appears across LookSee without affecting its AI training data.", fontSize = 13.sp, color = Color.Gray)
+                Text("This updates how the landmark's name appears across LookSee without affecting its training data.", fontSize = 13.sp, color = Color.Gray)
 
                 Spacer(Modifier.height(24.dp))
                 Button(
@@ -1683,8 +1884,14 @@ fun BusinessLandmarkDetailView(
                     colors = OutlinedTextFieldDefaults.colors(
                         unfocusedContainerColor = Color.Black,
                         focusedContainerColor = Color.Black,
+                        disabledContainerColor = Color.Black,
+                        focusedBorderColor = Color(0xFF387DFF),
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.45f),
+                        disabledBorderColor = Color.White.copy(alpha = 0.35f),
                         focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
+                        unfocusedTextColor = Color.White,
+                        disabledTextColor = Color.White.copy(alpha = 0.75f),
+                        disabledPlaceholderColor = Color.Gray
                     ),
                     shape = RoundedCornerShape(16.dp)
                 )
@@ -1800,8 +2007,14 @@ fun BusinessLandmarkDetailView(
                     colors = OutlinedTextFieldDefaults.colors(
                         unfocusedContainerColor = Color.Black,
                         focusedContainerColor = Color.Black,
+                        disabledContainerColor = Color.Black,
+                        focusedBorderColor = Color(0xFF387DFF),
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.45f),
+                        disabledBorderColor = Color.White.copy(alpha = 0.35f),
                         focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
+                        unfocusedTextColor = Color.White,
+                        disabledTextColor = Color.White.copy(alpha = 0.75f),
+                        disabledPlaceholderColor = Color.Gray
                     ),
                     shape = RoundedCornerShape(16.dp)
                 )
@@ -1831,6 +2044,77 @@ fun BusinessLandmarkDetailView(
                 Spacer(Modifier.height(24.dp))
             }
         }
+    }
+
+    if (showAppealDialog) {
+        val trimmedAppeal = appealDraftMessage.trim()
+        AlertDialog(
+            onDismissRequest = { if (!isSubmittingAppeal) showAppealDialog = false },
+            title = { Text("Request Manual Review", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Why It Was Rejected", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
+                    Text(
+                        landmark.rejectionReason?.takeIf { it.isNotBlank() } ?: "Not approved by automated screening.",
+                        fontSize = 13.sp,
+                        color = Color.LightGray
+                    )
+                    OutlinedTextField(
+                        value = appealDraftMessage,
+                        onValueChange = { appealDraftMessage = it },
+                        label = { Text("Tell us why this should be approved") },
+                        supportingText = {
+                            Text("Include proof of ownership, what the sign shows, or why this is separate from nearby businesses.")
+                        },
+                        minLines = 4,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    appealErrorMessage?.let { err ->
+                        Text(err, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFF453A))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isSubmittingAppeal && trimmedAppeal.length >= 5,
+                    onClick = {
+                        isSubmittingAppeal = true
+                        appealErrorMessage = null
+                        coroutineScope.launch {
+                            try {
+                                val res = landmarkService.submitLandmarkAppeal(landmark.landmarkId, trimmedAppeal)
+                                val updated = landmark.copy(
+                                    isActive = false,
+                                    isVisibleOnMap = false,
+                                    status = res.status ?: "APPEAL_PENDING",
+                                    appealStatus = res.appealStatus ?: "PENDING",
+                                    appealMessage = trimmedAppeal,
+                                    appealTicketId = res.ticketId,
+                                    appealSubmittedAt = System.currentTimeMillis() / 1000L,
+                                    tokenHoldStatus = res.tokenHoldStatus ?: landmark.tokenHoldStatus ?: "HELD"
+                                )
+                                landmark = updated
+                                onLandmarkUpdated(updated)
+                                appealSuccessMessage = res.message ?: "Your manual review request has been submitted."
+                                showAppealDialog = false
+                            } catch (e: Exception) {
+                                appealErrorMessage = sanitizedErrorMessage(e) ?: "Could not submit your review request. Please try again."
+                            } finally {
+                                isSubmittingAppeal = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (isSubmittingAppeal) "Sending..." else "Submit", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isSubmittingAppeal, onClick = { showAppealDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showDeleteSheet) {

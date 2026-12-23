@@ -86,15 +86,19 @@ class HttpModelTransport(
 ) : ModelTransport {
     override suspend fun postJson(url: String, jsonBody: String): ModelHttpResponse =
         withContext(ioDispatcher) {
+            val payloadBytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
+            val securityHeaders = AppAttestService.buildSecurityHeaders(payloadBytes)
             val connection = open(url).apply {
                 requestMethod = "POST"
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+                securityHeaders.forEach { (key, value) -> setRequestProperty(key, value) }
             }
 
             try {
                 connection.outputStream.use { output ->
-                    output.write(jsonBody.toByteArray(StandardCharsets.UTF_8))
+                    output.write(payloadBytes)
                 }
                 connection.readResponse()
             } finally {
@@ -103,7 +107,16 @@ class HttpModelTransport(
         }
 
     override suspend fun get(url: String): ModelHttpResponse = withContext(ioDispatcher) {
-        val connection = open(url).apply { requestMethod = "GET" }
+        val securityHeaders = if (!url.contains(".s3.", ignoreCase = true)) {
+            AppAttestService.buildSecurityHeaders(ByteArray(0))
+        } else {
+            emptyMap()
+        }
+        val connection = open(url).apply {
+            requestMethod = "GET"
+            setRequestProperty("Accept", "application/json")
+            securityHeaders.forEach { (key, value) -> setRequestProperty(key, value) }
+        }
         try {
             connection.readResponse()
         } finally {
@@ -113,7 +126,15 @@ class HttpModelTransport(
 
     override suspend fun download(url: String, destination: File): Int =
         withContext(ioDispatcher) {
-            val connection = open(url).apply { requestMethod = "GET" }
+            val securityHeaders = if (!url.contains(".s3.", ignoreCase = true)) {
+                AppAttestService.buildSecurityHeaders(ByteArray(0))
+            } else {
+                emptyMap()
+            }
+            val connection = open(url).apply {
+                requestMethod = "GET"
+                securityHeaders.forEach { (key, value) -> setRequestProperty(key, value) }
+            }
             try {
                 val statusCode = connection.responseCode
                 if (statusCode in 200..299) {
@@ -161,7 +182,8 @@ class HttpModelTransport(
 sealed class ModelReleaseException(message: String, cause: Throwable? = null) :
     IllegalStateException(message, cause) {
     data class ServerError(val statusCode: Int) : ModelReleaseException(
-        "The model discovery server returned HTTP $statusCode.",
+        LookSeeFailure.http(statusCode, "", "Find recognition models", "MODEL-LIST").message
+            ?: "The model discovery server returned HTTP $statusCode.",
     )
 
     data class MissingModelUrl(val clusterId: String) : ModelReleaseException(
@@ -185,11 +207,13 @@ sealed class ModelReleaseException(message: String, cause: Throwable? = null) :
     )
 
     data class ManifestDownloadFailed(val statusCode: Int) : ModelReleaseException(
-        "The landmark manifest download returned HTTP $statusCode.",
+        LookSeeFailure.http(statusCode, "", "Download landmark labels", "MODEL-LABELS").message
+            ?: "The landmark manifest download returned HTTP $statusCode.",
     )
 
     data class ModelDownloadFailed(val statusCode: Int) : ModelReleaseException(
-        "The model download returned HTTP $statusCode.",
+        LookSeeFailure.http(statusCode, "", "Download recognition model", "MODEL-FILE").message
+            ?: "The model download returned HTTP $statusCode.",
     )
 
     data class NonNumericClusterId(val clusterId: String) : ModelReleaseException(

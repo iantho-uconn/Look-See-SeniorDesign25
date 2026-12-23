@@ -33,12 +33,13 @@ class SubmissionModelsTest {
     @Test
     fun decodesInitResponseUsingBackendContract() {
         val response = gson.fromJson(
-            """{"submissionId":"sub-1","uploadUrl":"https://upload","s3Key":"key-1"}""",
+            """{"submissionId":"sub-1","uploadUrl":{"url":"https://upload","fields":{"key":"key-1"}},"s3Key":"key-1"}""",
             InitSubmissionResponse::class.java,
         )
 
         assertEquals("sub-1", response.submissionId)
-        assertEquals("https://upload", response.uploadUrl)
+        assertEquals("https://upload", response.uploadUrl.url)
+        assertEquals("key-1", response.uploadUrl.fields["key"])
         assertEquals("key-1", response.s3Key)
     }
 

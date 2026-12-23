@@ -1,5 +1,7 @@
 package looksee.angelll.com.uifiles
 
+import looksee.angelll.com.BuildConfig
+
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
@@ -32,11 +34,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import looksee.angelll.com.ui.theme.AppleBlue
+import looksee.angelll.com.ui.theme.LookSeeBlue
 
 private val backgroundColor = Color(0xFF0F0F1A)
 private val cardColor = Color(0xFF1F1F2E)
-private val primaryColor = AppleBlue
+private val primaryColor = LookSeeBlue
 
 enum class FAQCategory(val displayName: String) {
     ALL("All"),
@@ -189,7 +191,7 @@ fun HelpScreen(onBack: () -> Unit) {
                     }
 
                     Text(
-                        text = "Version 1.0.4 (Build 256) • © 2026 Information Outpost",
+                        text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • © 2026 Information Outpost",
                         fontSize = 11.sp,
                         color = Color.Gray,
                         textAlign = TextAlign.Center,

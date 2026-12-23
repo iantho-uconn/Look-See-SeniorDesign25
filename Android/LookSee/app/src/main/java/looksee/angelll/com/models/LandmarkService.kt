@@ -51,8 +51,11 @@ class LandmarkService internal constructor(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            _errorMessage.value = "Failed to load locations: " +
-                (error.message ?: "Unknown error")
+            _errorMessage.value = if (error is LookSeeFailure) {
+                error.message
+            } else {
+                LookSeeFailure.local(error, "Load locations", "MAP").message
+            }
         } finally {
             _isLoading.value = false
         }
@@ -78,7 +81,7 @@ class LandmarkService internal constructor(
     private suspend fun <T> execute(url: String, responseType: Class<T>): T {
         val response = httpClient.execute(BusinessHttpRequest(method = "GET", url = url))
         if (response.statusCode !in 200..299) {
-            throw IllegalStateException("Server error ${response.statusCode}: ${response.bodyText}")
+            throw LookSeeFailure.http(response.statusCode, response.bodyText, "Load locations", "MAP", response.headers)
         }
         return gson.fromJson(response.bodyText, responseType)
             ?: throw IllegalStateException("The landmark response was empty.")

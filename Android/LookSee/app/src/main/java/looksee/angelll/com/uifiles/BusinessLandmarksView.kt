@@ -45,8 +45,13 @@ import looksee.angelll.com.detection.NetworkMonitor as Monitor
 import looksee.angelll.com.models.*
 import looksee.angelll.com.models.AutoUploadManager as Uploader
 import looksee.angelll.com.models.OfflineMediaManager as ArchiveManager
-import looksee.angelll.com.ui.theme.AppleBlue
+import looksee.angelll.com.ui.theme.LookSeeBlue
 import looksee.angelll.com.viewmodels.AuthViewModel
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
+import looksee.angelll.com.services.LookSeeFirebaseMessagingService
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,7 +67,9 @@ fun BusinessLandmarksView(
     val secondaryGrouped = Color(0xFF1C1C1E)
 
     val infoView = remember { VariableContainer.shared }
-    val viewModel = remember { BusinessLandmarksViewModel() }
+    val viewModel = remember(context) {
+        BusinessLandmarksViewModel(cache = SharedPreferencesBusinessLandmarkCache(context))
+    }
     val offlineManager = remember { ArchiveManager.shared(context) }
     val uploadManager = remember { Uploader.shared(context) }
     val networkMonitor = remember { Monitor.getInstance(context) }
@@ -83,6 +90,7 @@ fun BusinessLandmarksView(
     var landmarkNeedingMedia by remember { mutableStateOf(initialNullLandmark) }
     var redoRecordLandmark by remember { mutableStateOf(initialNullLandmark) }
     var draftToEdit by remember { mutableStateOf(initialNullDraft) }
+    var duplicateWarningLandmark by remember { mutableStateOf(initialNullLandmark) }
 
     var hasLoadedOnce by remember { mutableStateOf(false) }
 
@@ -94,7 +102,17 @@ fun BusinessLandmarksView(
 
     val landmarks by viewModel.landmarks.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
+    val errorMessage by viewModel.errorMessage.collectAsState()
+    val refreshError by viewModel.refreshError.collectAsState()
+    val refreshErrorAutoDismiss by viewModel.refreshErrorAutoDismiss.collectAsState()
     val processingTrackerState by BusinessProcessingTracker.state.collectAsState()
+
+    LaunchedEffect(refreshError, refreshErrorAutoDismiss) {
+        if (refreshError != null && refreshErrorAutoDismiss) {
+            delay(6_000L)
+            viewModel.dismissRefreshError()
+        }
+    }
 
     val cleanedSearchText = searchText.trim()
 
@@ -162,12 +180,13 @@ fun BusinessLandmarksView(
     }
 
     val pipelineStates = remember {
-        setOf("NEEDS_MORE_MEDIA", "PREPARING_DATA", "PENDING_TRAINING", "TRAINING", "TRAINING_MODEL", "OPTIMIZING_MODEL")
+        setOf("REJECTED", "APPEAL_PENDING", "NEEDS_MORE_MEDIA", "PREPARING_DATA", "PENDING_TRAINING", "TRAINING", "TRAINING_MODEL", "OPTIMIZING_MODEL")
     }
 
-    val processingNewDataLandmarks = displayedLandmarks.filter { isProcessingNewData(it) }
-    val actionNeededLandmarks = displayedLandmarks.filter { it.status == "NEEDS_MORE_MEDIA" && !isProcessingNewData(it) }
+    val moderationReviewLandmarks = displayedLandmarks.filter { it.isModerationLocked }
+    val processingNewDataLandmarks = displayedLandmarks.filter { !it.isModerationLocked && isProcessingNewData(it) }
     val preparingDataLandmarks = displayedLandmarks.filter { it.status == "PREPARING_DATA" && !isProcessingNewData(it) }
+    val actionNeededLandmarks = displayedLandmarks.filter { it.status == "NEEDS_MORE_MEDIA" && !isProcessingNewData(it) }
     val pendingTrainingLandmarks = displayedLandmarks.filter { it.status == "PENDING_TRAINING" && !isProcessingNewData(it) }
     val trainingModelLandmarks = displayedLandmarks.filter { (it.status == "TRAINING" || it.status == "TRAINING_MODEL") && !isProcessingNewData(it) }
     val optimizingModelLandmarks = displayedLandmarks.filter { it.status == "OPTIMIZING_MODEL" && !isProcessingNewData(it) }
@@ -195,10 +214,21 @@ fun BusinessLandmarksView(
         )
     }
 
-    fun refreshLandmarksAndSearchIndex() {
+    fun refreshLandmarksAndSearchIndex(manual: Boolean = false) {
         coroutineScope.launch {
-            viewModel.refresh()
+            viewModel.refresh(manual = manual)
             notifyGlobalNotificationsCheck()
+        }
+    }
+
+    suspend fun openDuplicateWarningPopup(targetId: String?) {
+        LookSeeFirebaseMessagingService.pendingDuplicateWarningLandmarkId = null
+        if (targetId.isNullOrBlank()) return
+        viewModel.refresh(manual = false)
+        notifyGlobalNotificationsCheck()
+        val match = viewModel.landmarks.value.firstOrNull { it.landmarkId == targetId }
+        if (match != null) {
+            duplicateWarningLandmark = match
         }
     }
 
@@ -233,11 +263,43 @@ fun BusinessLandmarksView(
         }
     }
 
+    DisposableEffect(context) {
+        LookSeeFirebaseMessagingService.isBusinessLandmarksVisible = true
+        LookSeeFirebaseMessagingService.pendingModerationNavigation = false
+        val pushReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    LookSeeFirebaseMessagingService.ACTION_MODERATION_PUSH_RECEIVED,
+                    "RefreshBusinessLandmarks" -> refreshLandmarksAndSearchIndex(manual = false)
+                    LookSeeFirebaseMessagingService.ACTION_DUPLICATE_WARNING_PUSH_TAPPED -> {
+                        val targetId = intent.getStringExtra(LookSeeFirebaseMessagingService.EXTRA_LANDMARK_ID)
+                            ?: LookSeeFirebaseMessagingService.pendingDuplicateWarningLandmarkId
+                        coroutineScope.launch { openDuplicateWarningPopup(targetId) }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(LookSeeFirebaseMessagingService.ACTION_MODERATION_PUSH_RECEIVED)
+            addAction(LookSeeFirebaseMessagingService.ACTION_DUPLICATE_WARNING_PUSH_TAPPED)
+            addAction("RefreshBusinessLandmarks")
+        }
+        ContextCompat.registerReceiver(context, pushReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose {
+            LookSeeFirebaseMessagingService.isBusinessLandmarksVisible = false
+            runCatching { context.unregisterReceiver(pushReceiver) }
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (!hasLoadedOnce) {
-            hasLoadedOnce = true
-            viewModel.loadLandmarks()
+            viewModel.loadLandmarks(manual = false)
+            hasLoadedOnce = viewModel.landmarks.value.isNotEmpty() || viewModel.refreshError.value == null
             notifyGlobalNotificationsCheck()
+        }
+        val pendingId = LookSeeFirebaseMessagingService.pendingDuplicateWarningLandmarkId
+        if (!pendingId.isNullOrBlank()) {
+            openDuplicateWarningPopup(pendingId)
         }
     }
 
@@ -295,7 +357,7 @@ fun BusinessLandmarksView(
                                 Text("Done", color = primaryBlue, fontWeight = FontWeight.Bold)
                             }
                         } else {
-                            IconButton(onClick = { refreshLandmarksAndSearchIndex() }, enabled = !isLoading) {
+                            IconButton(onClick = { refreshLandmarksAndSearchIndex(manual = true) }, enabled = !isLoading) {
                                 Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = primaryBlue)
                             }
                             TextButton(onClick = { isSelectionMode = true }, enabled = landmarks.isNotEmpty()) {
@@ -355,7 +417,7 @@ fun BusinessLandmarksView(
         ) { paddingValues ->
             PullToRefreshBox(
                 isRefreshing = isLoading,
-                onRefresh = { refreshLandmarksAndSearchIndex() },
+                onRefresh = { refreshLandmarksAndSearchIndex(manual = true) },
                 modifier = Modifier.fillMaxSize().padding(paddingValues).clickable { focusManager.clearFocus() }
             ) {
                 LazyColumn(
@@ -366,7 +428,7 @@ fun BusinessLandmarksView(
                         OutlinedTextField(
                             value = searchText,
                             onValueChange = { searchText = it },
-                            placeholder = { Text("Search labels or promotion titles", color = Color.Gray) },
+                            placeholder = { Text("Search landmarks or promotion titles", color = Color.Gray) },
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color.Gray) },
                             trailingIcon = {
                                 if (searchText.isNotEmpty()) {
@@ -387,6 +449,42 @@ fun BusinessLandmarksView(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                         )
+                    }
+
+                    if (refreshError != null) {
+                        item {
+                            if (landmarks.isEmpty()) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("Couldn’t load landmarks.", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Text(refreshError ?: "", fontSize = 13.sp, color = Color.Gray)
+                                    Button(
+                                        onClick = { refreshLandmarksAndSearchIndex(manual = true) },
+                                        enabled = !isLoading,
+                                        colors = ButtonDefaults.buttonColors(containerColor = primaryBlue)
+                                    ) {
+                                        Text("Try again", fontWeight = FontWeight.Bold, color = Color.White)
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Couldn’t refresh. Showing saved landmarks.",
+                                        fontSize = 13.sp,
+                                        color = Color.Gray,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(onClick = { viewModel.dismissRefreshError() }) {
+                                        Icon(Icons.Default.Cancel, contentDescription = "Dismiss refresh message", tint = Color.Gray)
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if (archivedItems.isNotEmpty()) {
@@ -423,6 +521,32 @@ fun BusinessLandmarksView(
                         item { EmptyQueueCard() }
                     }
 
+                    if (moderationReviewLandmarks.isNotEmpty()) {
+                        item {
+                            Text("REJECTED & UNDER REVIEW", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFF453A), modifier = Modifier.padding(horizontal = 20.dp))
+                        }
+                        items(moderationReviewLandmarks, key = { "mod_${it.landmarkId}" }) { landmark: BusinessLandmark ->
+                            BusinessLandmarkRowWrapper(
+                                landmark = landmark,
+                                isProcessingNewData = false,
+                                isSelectionMode = isSelectionMode,
+                                isSelected = selectedLandmarkIds.contains(landmark.landmarkId),
+                                matchedPromotionTitle = matchedPromotionTitle(landmark),
+                                onCardClick = {
+                                    if (isSelectionMode) {
+                                        selectedLandmarkIds = if (selectedLandmarkIds.contains(landmark.landmarkId))
+                                            selectedLandmarkIds - landmark.landmarkId else selectedLandmarkIds + landmark.landmarkId
+                                    } else {
+                                        onNavigate("BusinessLandmarkDetailView", landmark)
+                                    }
+                                },
+                                onPreviewClick = { previewLandmarkPopup(landmark) },
+                                onDetailsClick = {},
+                                onDuplicateWarningClick = { duplicateWarningLandmark = landmark }
+                            )
+                        }
+                    }
+
                     if (processingNewDataLandmarks.isNotEmpty()) {
                         item {
                             Row(
@@ -450,32 +574,8 @@ fun BusinessLandmarksView(
                                     }
                                 },
                                 onPreviewClick = { previewLandmarkPopup(landmark) },
-                                onDetailsClick = { landmarkNeedingMedia = landmark }
-                            )
-                        }
-                    }
-
-                    if (actionNeededLandmarks.isNotEmpty()) {
-                        item {
-                            Text("NEEDS ATTENTION", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFF453A), modifier = Modifier.padding(horizontal = 20.dp))
-                        }
-                        items(actionNeededLandmarks, key = { "attn_${it.landmarkId}" }) { landmark: BusinessLandmark ->
-                            BusinessLandmarkRowWrapper(
-                                landmark = landmark,
-                                isProcessingNewData = false,
-                                isSelectionMode = isSelectionMode,
-                                isSelected = selectedLandmarkIds.contains(landmark.landmarkId),
-                                matchedPromotionTitle = matchedPromotionTitle(landmark),
-                                onCardClick = {
-                                    if (isSelectionMode) {
-                                        selectedLandmarkIds = if (selectedLandmarkIds.contains(landmark.landmarkId))
-                                            selectedLandmarkIds - landmark.landmarkId else selectedLandmarkIds + landmark.landmarkId
-                                    } else {
-                                        onNavigate("BusinessLandmarkDetailView", landmark)
-                                    }
-                                },
-                                onPreviewClick = { previewLandmarkPopup(landmark) },
-                                onDetailsClick = { landmarkNeedingMedia = landmark }
+                                onDetailsClick = { landmarkNeedingMedia = landmark },
+                                onDuplicateWarningClick = { duplicateWarningLandmark = landmark }
                             )
                         }
                     }
@@ -500,7 +600,34 @@ fun BusinessLandmarksView(
                                     }
                                 },
                                 onPreviewClick = { previewLandmarkPopup(landmark) },
-                                onDetailsClick = {}
+                                onDetailsClick = {},
+                                onDuplicateWarningClick = { duplicateWarningLandmark = landmark }
+                            )
+                        }
+                    }
+
+                    if (actionNeededLandmarks.isNotEmpty()) {
+                        item {
+                            Text("NEEDS ATTENTION", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFF453A), modifier = Modifier.padding(horizontal = 20.dp))
+                        }
+                        items(actionNeededLandmarks, key = { "attn_${it.landmarkId}" }) { landmark: BusinessLandmark ->
+                            BusinessLandmarkRowWrapper(
+                                landmark = landmark,
+                                isProcessingNewData = false,
+                                isSelectionMode = isSelectionMode,
+                                isSelected = selectedLandmarkIds.contains(landmark.landmarkId),
+                                matchedPromotionTitle = matchedPromotionTitle(landmark),
+                                onCardClick = {
+                                    if (isSelectionMode) {
+                                        selectedLandmarkIds = if (selectedLandmarkIds.contains(landmark.landmarkId))
+                                            selectedLandmarkIds - landmark.landmarkId else selectedLandmarkIds + landmark.landmarkId
+                                    } else {
+                                        onNavigate("BusinessLandmarkDetailView", landmark)
+                                    }
+                                },
+                                onPreviewClick = { previewLandmarkPopup(landmark) },
+                                onDetailsClick = { landmarkNeedingMedia = landmark },
+                                onDuplicateWarningClick = { duplicateWarningLandmark = landmark }
                             )
                         }
                     }
@@ -525,7 +652,8 @@ fun BusinessLandmarksView(
                                     }
                                 },
                                 onPreviewClick = { previewLandmarkPopup(landmark) },
-                                onDetailsClick = {}
+                                onDetailsClick = {},
+                                onDuplicateWarningClick = { duplicateWarningLandmark = landmark }
                             )
                         }
                     }
@@ -550,14 +678,15 @@ fun BusinessLandmarksView(
                                     }
                                 },
                                 onPreviewClick = { previewLandmarkPopup(landmark) },
-                                onDetailsClick = {}
+                                onDetailsClick = {},
+                                onDuplicateWarningClick = { duplicateWarningLandmark = landmark }
                             )
                         }
                     }
 
                     if (optimizingModelLandmarks.isNotEmpty()) {
                         item {
-                            Text("OPTIMIZING FOR ANDROID", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A84FF), modifier = Modifier.padding(horizontal = 20.dp))
+                            Text("Optimizing for Android", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A84FF), modifier = Modifier.padding(horizontal = 20.dp))
                         }
                         items(optimizingModelLandmarks, key = { "opt_${it.landmarkId}" }) { landmark: BusinessLandmark ->
                             BusinessLandmarkRowWrapper(
@@ -575,7 +704,8 @@ fun BusinessLandmarksView(
                                     }
                                 },
                                 onPreviewClick = { previewLandmarkPopup(landmark) },
-                                onDetailsClick = {}
+                                onDetailsClick = {},
+                                onDuplicateWarningClick = { duplicateWarningLandmark = landmark }
                             )
                         }
                     }
@@ -616,6 +746,15 @@ fun BusinessLandmarksView(
                                     primaryColor = primaryBlue
                                 )
                             }
+
+                            errorMessage?.let { err ->
+                                Text(
+                                    text = err,
+                                    fontSize = 13.sp,
+                                    color = Color(0xFFFF453A),
+                                    modifier = Modifier.padding(horizontal = 20.dp)
+                                )
+                            }
                         }
                     }
 
@@ -630,6 +769,8 @@ fun BusinessLandmarksView(
                                 Text("Loading your landmarks...", fontSize = 14.sp, color = Color.Gray)
                             }
                         }
+                    } else if (landmarks.isEmpty() && (errorMessage != null || refreshError != null)) {
+                        // Error banner already shown above
                     } else if (landmarks.isEmpty()) {
                         item {
                             Text(
@@ -660,7 +801,8 @@ fun BusinessLandmarksView(
                                     }
                                 },
                                 onPreviewClick = { previewLandmarkPopup(landmark) },
-                                onDetailsClick = {}
+                                onDetailsClick = {},
+                                onDuplicateWarningClick = { duplicateWarningLandmark = landmark }
                             )
                         }
                     }
@@ -679,6 +821,33 @@ fun BusinessLandmarksView(
                 PopUp()
             }
         }
+    }
+
+    val currentDuplicateWarning = duplicateWarningLandmark
+    if (currentDuplicateWarning != null) {
+        AlertDialog(
+            onDismissRequest = { duplicateWarningLandmark = null },
+            title = { Text("Possible Duplicate Landmark", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "You may have already uploaded this landmark under \"${currentDuplicateWarning.duplicateWarningDisplayLabel}\". Your upload was still processed normally.\n\nTap Ignore to permanently hide this warning."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = currentDuplicateWarning
+                    duplicateWarningLandmark = null
+                    coroutineScope.launch { viewModel.dismissDuplicateWarning(target) }
+                }) {
+                    Text("Ignore", color = Color(0xFFFF453A), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { duplicateWarningLandmark = null }) {
+                    Text("OK")
+                }
+            }
+        )
     }
 
     val currentNeedingMedia = landmarkNeedingMedia
@@ -786,16 +955,19 @@ private fun BusinessLandmarkRowWrapper(
     matchedPromotionTitle: String?,
     onCardClick: () -> Unit,
     onPreviewClick: () -> Unit,
-    onDetailsClick: () -> Unit
+    onDetailsClick: () -> Unit,
+    onDuplicateWarningClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val needsMoreMedia = (landmark.status == "NEEDS_MORE_MEDIA") && !isProcessingNewData
-    val selectionColor = AppleBlue
+    val selectionColor = LookSeeBlue
     val cardBg = if (isSelected) selectionColor.copy(alpha = 0.12f) else Color(0xFF1C1C1E)
     val thumbUrl = landmark.resolvedThumbnailUrl
     val isHiddenOnMap = (landmark.isActive != false) && (landmark.isVisibleOnMap == false)
 
     val badgeColor = when {
+        landmark.isRejected -> Color(0xFFFF453A)
+        landmark.isAppealPending -> Color(0xFFFF9F0A)
         isProcessingNewData -> Color(0xFF64D2FF)
         landmark.status == "NEEDS_MORE_MEDIA" -> Color(0xFFFF453A)
         landmark.status == "PREPARING_DATA" -> Color(0xFFFF9F0A)
@@ -807,6 +979,8 @@ private fun BusinessLandmarkRowWrapper(
     }
 
     val badgeText = when {
+        landmark.isRejected -> "REJECTED"
+        landmark.isAppealPending -> "UNDER REVIEW"
         isProcessingNewData -> "PROCESSING NEW DATA"
         landmark.status == "NEEDS_MORE_MEDIA" -> "NEEDS MEDIA"
         landmark.status in setOf("PREPARING_DATA", "PENDING_TRAINING", "TRAINING", "TRAINING_MODEL", "OPTIMIZING_MODEL") ->
@@ -990,7 +1164,8 @@ private fun BusinessLandmarkRowWrapper(
                         }
                     }
 
-                    if (!isSelectionMode) {
+                    val hidePreview = landmark.isModerationLocked || needsMoreMedia || landmark.isProcessing || isProcessingNewData
+                    if (!isSelectionMode && !hidePreview) {
                         Row(
                             modifier = Modifier
                                 .clip(CircleShape)
@@ -1004,6 +1179,47 @@ private fun BusinessLandmarkRowWrapper(
                             Text("Preview", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = selectionColor)
                         }
                     }
+                }
+            }
+
+            if (landmark.hasActiveDuplicateWarning && !landmark.isModerationLocked) {
+                val accentColor = Color(0xFFFAC73D)
+                val fillColor = Color(0xFFF5B829).copy(alpha = 0.14f)
+                val borderColor = Color(0xFFF2BD3D).copy(alpha = 0.75f)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 14.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(fillColor)
+                        .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                        .then(if (!isSelectionMode) Modifier.clickable { onDuplicateWarningClick() } else Modifier)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "May already be uploaded",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = "Possible duplicate details",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
 
@@ -1090,7 +1306,7 @@ private fun NoSearchResultsCard() {
         Icon(Icons.Default.Search, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(28.dp))
         Text("No landmarks found", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White)
         Text(
-            "Try a landmark label or promotion title.",
+            "Try a landmark name or promotion title.",
             fontSize = 14.sp,
             color = Color.Gray,
             textAlign = TextAlign.Center
@@ -1144,58 +1360,88 @@ private fun PendingRow(
     onNavigate: () -> Unit,
     onDelete: () -> Unit
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { if (!isUploading) onNavigate() }
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 20.dp, vertical = 12.dp)
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(48.dp)
-                .background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .clickable { if (!isUploading) onNavigate() },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Icon(
-                imageVector = if (item.isVideo) Icons.Default.Videocam else Icons.Default.Image,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(item.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            if (isUploading) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Uploading...", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = primaryColor)
-                    LinearProgressIndicator(
-                        progress = { progress.toFloat() },
-                        modifier = Modifier.fillMaxWidth().height(4.dp),
-                        color = primaryColor,
-                        trackColor = Color.White.copy(alpha = 0.1f),
-                        strokeCap = androidx.compose.ui.graphics.StrokeCap.Round
-                    )
-                }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(Icons.Default.Schedule, contentDescription = null, tint = Color(0xFFFFA500), modifier = Modifier.size(10.dp))
-                    Text("Queued", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFA500))
-                }
-            }
-        }
-
-        if (!isUploading) {
-            IconButton(
-                onClick = onDelete,
+            Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .background(Color.Red.copy(alpha = 0.1f), CircleShape)
+                    .size(48.dp)
+                    .background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color.Red, modifier = Modifier.size(16.dp))
+                Icon(
+                    imageVector = if (item.isVideo) Icons.Default.Videocam else Icons.Default.Image,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
             }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(item.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                val uploadError = item.lastUploadError?.takeIf { it.isNotBlank() }
+                if (isUploading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Uploading...", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = primaryColor)
+                        LinearProgressIndicator(
+                            progress = { progress.toFloat() },
+                            modifier = Modifier.fillMaxWidth().height(4.dp),
+                            color = primaryColor,
+                            trackColor = Color.White.copy(alpha = 0.1f),
+                            strokeCap = androidx.compose.ui.graphics.StrokeCap.Round
+                        )
+                    }
+                } else if (uploadError != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFFF453A), modifier = Modifier.size(12.dp))
+                        Text(
+                            text = if (item.deletionBlocked == true) "Upload blocked" else "Upload failed",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFFF453A)
+                        )
+                    }
+                    val displayError = if (item.uploadReport == null && uploadError.startsWith("Upload conflict.")) {
+                        "The server reported a conflict (409). Check upload history before retrying. Keep your original media."
+                    } else {
+                        uploadError
+                    }
+                    Text(displayError, fontSize = 12.sp, color = Color.Gray)
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(Icons.Default.Schedule, contentDescription = null, tint = Color(0xFFFFA500), modifier = Modifier.size(10.dp))
+                        Text("Queued", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFA500))
+                    }
+                }
+            }
+
+            if (!isUploading) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .background(Color.Red.copy(alpha = 0.1f), CircleShape)
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color.Red, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+
+        val report = item.uploadReport?.takeIf { it.isNotBlank() }
+        if (!isUploading && !item.lastUploadError.isNullOrBlank() && report != null) {
+            UploadFailureDetails(
+                report = report,
+                modifier = Modifier.padding(top = 6.dp)
+            )
         }
     }
 }
@@ -1338,7 +1584,7 @@ private fun NeedsMoreMediaSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = AppleBlue),
+                    colors = ButtonDefaults.buttonColors(containerColor = LookSeeBlue),
                     shape = RoundedCornerShape(16.dp),
                     enabled = !isForcingTrain
                 ) {

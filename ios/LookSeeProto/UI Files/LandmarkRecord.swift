@@ -673,7 +673,7 @@ struct LandmarkRecord: View {
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "arrow.up.circle.fill")
-                        Text(archivedMedia != nil ? "Upload Draft" : (existingLandmarkId != nil ? "Upload Additional Media" : "Upload Landmark"))
+                        Text(archivedMedia != nil ? "Upload Changes" : (existingLandmarkId != nil ? "Upload Additional Media" : "Upload Landmark"))
                     }
                     .font(.system(size: 17, weight: .bold, design: .rounded))
                     .frame(maxWidth: .infinity)

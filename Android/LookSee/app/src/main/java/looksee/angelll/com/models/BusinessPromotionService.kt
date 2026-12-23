@@ -9,8 +9,14 @@ sealed class BusinessPromotionServiceError(message: String) : Exception(message)
     data object TokensUnavailable :
         BusinessPromotionServiceError("Cognito tokens were unavailable.")
 
-    class BadStatus(val code: Int, val responseBody: String) :
-        BusinessPromotionServiceError("API error $code: $responseBody")
+    class BadStatus(
+        val code: Int,
+        val responseBody: String,
+        val headers: Map<String, String> = emptyMap(),
+    ) : BusinessPromotionServiceError(
+        LookSeeFailure.http(code, responseBody, "Manage promotions", "PROMO", headers).message
+            ?: "API error $code"
+    )
 
     data object InvalidRequestBody :
         BusinessPromotionServiceError("Could not build the promotion request.")
@@ -142,6 +148,7 @@ class BusinessPromotionService internal constructor(
             throw BusinessPromotionServiceError.BadStatus(
                 response.statusCode,
                 response.bodyText,
+                response.headers,
             )
         }
         return response

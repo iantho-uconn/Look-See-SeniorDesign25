@@ -19,4 +19,11 @@ data class ArchivedMedia(
     val savedUserDescription: String? = null,
     val negativeVideoFileName: String? = null,
     val isTier2: Boolean? = null,
+    val lastUploadError: String? = null,
+    val uploadReport: String? = null,
+    val deletionBlocked: Boolean? = null,
+    val queueLandmarkId: String? = null,
+    val positiveUploadCompleted: Boolean? = null,
+    val altitude: Double? = null,
+    val verticalAccuracy: Double? = null,
 )

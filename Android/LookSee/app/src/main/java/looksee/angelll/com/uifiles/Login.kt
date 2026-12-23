@@ -30,9 +30,17 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import aws.sdk.kotlin.services.cognitoidentityprovider.model.CodeMismatchException
+import aws.sdk.kotlin.services.cognitoidentityprovider.model.ExpiredCodeException
+import aws.sdk.kotlin.services.cognitoidentityprovider.model.LimitExceededException
+import com.amplifyframework.auth.AuthException
 import com.amplifyframework.kotlin.core.Amplify
 import kotlinx.coroutines.launch
 import looksee.angelll.com.viewmodels.*
+
+private val LoginBg = Color(0xFF0F0F1A)
+private val LoginFieldBg = Color(0xFF2E2E3D)
+private val LoginAccent = Color(0xFF387DFF)
 
 @Composable
 fun LoginScreen(
@@ -45,8 +53,33 @@ fun LoginScreen(
     var passwordVisible by remember { mutableStateOf(false) }
     var isLoggingIn by remember { mutableStateOf(false) }
 
+    var showVerificationDialog by remember { mutableStateOf(false) }
+    var verificationCode by remember { mutableStateOf("") }
+    var deliveryMessage by remember { mutableStateOf("") }
+    var verificationError by remember { mutableStateOf("") }
+    var isVerifying by remember { mutableStateOf(false) }
+    var isSendingCode by remember { mutableStateOf(false) }
+
+    var newPasswordInput by remember { mutableStateOf("") }
+    var newPasswordVisible by remember { mutableStateOf(false) }
+
     val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
+    val sanitizedEmail = email.trim().lowercase()
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = LoginFieldBg,
+        unfocusedContainerColor = LoginFieldBg,
+        disabledContainerColor = LoginFieldBg.copy(alpha = 0.75f),
+        focusedBorderColor = LoginAccent.copy(alpha = 0.6f),
+        unfocusedBorderColor = LoginAccent.copy(alpha = 0.3f),
+        disabledBorderColor = LoginAccent.copy(alpha = 0.25f),
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+        disabledTextColor = Color.White.copy(alpha = 0.75f),
+        disabledPlaceholderColor = Color.White.copy(alpha = 0.45f),
+        disabledTrailingIconColor = Color.White.copy(alpha = 0.5f)
+    )
 
     LaunchedEffect(vm.errorMessage) {
         if (vm.errorMessage.contains("already signed in", ignoreCase = true)) {
@@ -54,10 +87,39 @@ fun LoginScreen(
         }
     }
 
+    LaunchedEffect(vm.isSignedIn) {
+        if (vm.isSignedIn) {
+            authState.resolveTierSync(hasActiveSubscription = vm.hasActiveSubscription)
+            onNavigate("main")
+        }
+    }
+
+    fun requestVerificationCode(targetEmail: String) {
+        if (isSendingCode || targetEmail.isEmpty()) return
+        isSendingCode = true
+        verificationError = ""
+        deliveryMessage = ""
+        coroutineScope.launch {
+            try {
+                Amplify.Auth.resendSignUpCode(targetEmail)
+                deliveryMessage = "A new verification code was sent to $targetEmail."
+            } catch (e: AuthException) {
+                verificationError = when (e.cause) {
+                    is LimitExceededException -> "Too many attempts. Please wait a moment and try again."
+                    else -> e.localizedMessage ?: "Failed to resend code."
+                }
+            } catch (e: Exception) {
+                verificationError = e.localizedMessage ?: "Failed to resend code."
+            } finally {
+                isSendingCode = false
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0F0F1A))
+            .background(LoginBg)
             .systemBarsPadding()
             .imePadding()
             .pointerInput(Unit) { detectTapGestures(onTap = { focusManager.clearFocus() }) },
@@ -67,7 +129,7 @@ fun LoginScreen(
             modifier = Modifier
                 .size(300.dp)
                 .offset(y = (-100).dp)
-                .background(Brush.radialGradient(listOf(Color(0xFF387DFF).copy(alpha = 0.12f), Color.Transparent)))
+                .background(Brush.radialGradient(listOf(LoginAccent.copy(alpha = 0.12f), Color.Transparent)))
         )
 
         Column(
@@ -100,17 +162,12 @@ fun LoginScreen(
                     OutlinedTextField(
                         value = email,
                         onValueChange = { email = it },
-                        placeholder = { Text("you@example.com", color = Color.Gray) },
+                        placeholder = { Text("you@example.com", color = Color.White.copy(alpha = 0.5f)) },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = Color.White.copy(alpha = 0.08f),
-                            unfocusedContainerColor = Color.White.copy(alpha = 0.08f),
-                            focusedBorderColor = Color(0xFF387DFF).copy(alpha = 0.5f),
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false),
+                        colors = fieldColors,
+                        enabled = !isLoggingIn,
                         singleLine = true
                     )
                 }
@@ -120,24 +177,23 @@ fun LoginScreen(
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it.trimEnd() },
-                        placeholder = { Text("••••••••", color = Color.Gray) },
+                        placeholder = { Text("••••••••", color = Color.White.copy(alpha = 0.5f)) },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             val image = if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff
                             IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                                Icon(imageVector = image, contentDescription = if (passwordVisible) "Hide password" else "Show password", tint = Color.Gray)
+                                Icon(
+                                    imageVector = image,
+                                    contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                    tint = Color.Gray
+                                )
                             }
                         },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = Color.White.copy(alpha = 0.08f),
-                            unfocusedContainerColor = Color.White.copy(alpha = 0.08f),
-                            focusedBorderColor = Color(0xFF387DFF).copy(alpha = 0.5f),
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        colors = fieldColors,
+                        enabled = !isLoggingIn,
                         singleLine = true
                     )
                 }
@@ -145,34 +201,33 @@ fun LoginScreen(
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                     Text(
                         "Forgot password?",
-                        color = Color(0xFF007AFF),
+                        color = LoginAccent,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
-                        modifier = Modifier.clickable { onNavigate("forgot_password") }
+                        modifier = Modifier.clickable(enabled = !isLoggingIn) {
+                            vm.errorMessage = ""
+                            onNavigate("forgot_password")
+                        }
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            var showVerificationDialog by remember { mutableStateOf(false) }
-            var verificationCode by remember { mutableStateOf("") }
-            var verificationMessage by remember { mutableStateOf("") }
-
             if (vm.errorMessage.isNotEmpty()) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(vm.errorMessage, color = Color.Red, fontSize = 12.sp)
 
-                    if (vm.errorMessage.contains("verif", ignoreCase = true)) {
+                    if (vm.errorMessage.contains("verif", ignoreCase = true) && sanitizedEmail.isNotEmpty() && password.isNotEmpty()) {
                         Text(
-                            text = "Account unverified? Tap here to enter code.",
-                            color = Color(0xFF387DFF),
+                            text = "Enter verification code",
+                            color = LoginAccent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clickable {
+                            modifier = Modifier.clickable(enabled = !isLoggingIn) {
                                 focusManager.clearFocus()
                                 showVerificationDialog = true
                             }
@@ -181,74 +236,12 @@ fun LoginScreen(
                 }
             }
 
-            if (showVerificationDialog) {
-                AlertDialog(
-                    onDismissRequest = { showVerificationDialog = false },
-                    title = { Text("Verify Email") },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Enter the 6-digit code sent to $email.", fontSize = 13.sp, color = Color.Gray)
-                            OutlinedTextField(
-                                value = verificationCode,
-                                onValueChange = { if (it.length <= 6) verificationCode = it },
-                                placeholder = { Text("123456", color = Color.Gray) },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-                            )
-                            if (verificationMessage.isNotEmpty()) {
-                                Text(verificationMessage, fontSize = 12.sp, color = if (verificationMessage.contains("sent", ignoreCase = true)) Color.Green else Color.Red)
-                            }
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                coroutineScope.launch {
-                                    try {
-                                        val normalized = email.trim().lowercase()
-                                        val result = Amplify.Auth.confirmSignUp(normalized, verificationCode)
-                                        if (result.isSignUpComplete) {
-                                            showVerificationDialog = false
-                                            vm.errorMessage = ""
-                                            isLoggingIn = true
-                                            val ok = vm.signInSync(normalized, password)
-                                            isLoggingIn = false
-                                            if (ok) onNavigate("main")
-                                        } else {
-                                            verificationMessage = "Verification incomplete. Please check the code."
-                                        }
-                                    } catch (e: Exception) {
-                                        verificationMessage = e.localizedMessage ?: "Verification failed."
-                                    }
-                                }
-                            }
-                        ) {
-                            Text("Verify", color = Color(0xFF387DFF), fontWeight = FontWeight.Bold)
-                        }
-                    },
-                    dismissButton = {
-                        Row {
-                            TextButton(
-                                onClick = {
-                                    coroutineScope.launch {
-                                        try {
-                                            Amplify.Auth.resendSignUpCode(email.trim().lowercase())
-                                            verificationMessage = "A new code was sent! Check your email."
-                                        } catch (e: Exception) {
-                                            verificationMessage = e.localizedMessage ?: "Failed to resend code."
-                                        }
-                                    }
-                                }
-                            ) {
-                                Text("Resend Code", color = Color.Gray)
-                            }
-                            TextButton(onClick = { showVerificationDialog = false }) {
-                                Text("Cancel", color = Color.Gray)
-                            }
-                        }
-                    },
-                    containerColor = Color(0xFF1C1C1E)
+            if (vm.isSignedIn) {
+                Text(
+                    "Signed in successfully!",
+                    color = Color.Green,
+                    fontSize = 12.sp,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
                 )
             }
 
@@ -256,17 +249,23 @@ fun LoginScreen(
 
             Button(
                 onClick = {
+                    if (isLoggingIn) return@Button
                     focusManager.clearFocus()
                     isLoggingIn = true
+                    vm.errorMessage = ""
                     coroutineScope.launch {
                         try {
-                            if (vm.isSignedIn) {
-                                try { Amplify.Auth.signOut() } catch (_: Exception) {}
-                            }
-                            val normalizedEmail = email.trim().lowercase()
-                            val success = vm.signInSync(normalizedEmail, password)
+                            try { if (Amplify.Auth.fetchAuthSession().isSignedIn) Amplify.Auth.signOut() } catch (_: Exception) {}
+                            val success = vm.signInSync(sanitizedEmail, password)
                             if (success) {
+                                authState.resolveTierSync(hasActiveSubscription = vm.hasActiveSubscription)
                                 onNavigate("main")
+                            } else if (vm.errorMessage.contains("verif", ignoreCase = true) && sanitizedEmail.isNotEmpty()) {
+                                verificationCode = ""
+                                deliveryMessage = ""
+                                verificationError = ""
+                                showVerificationDialog = true
+                                requestVerificationCode(sanitizedEmail)
                             }
                         } finally {
                             isLoggingIn = false
@@ -275,15 +274,18 @@ fun LoginScreen(
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
                 shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF), disabledContainerColor = Color(0xFF007AFF).copy(alpha = 0.5f)),
-                enabled = email.isNotEmpty() && password.isNotEmpty() && !isLoggingIn
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = LoginAccent,
+                    disabledContainerColor = LoginAccent.copy(alpha = 0.5f)
+                ),
+                enabled = sanitizedEmail.isNotEmpty() && password.isNotEmpty() && !isLoggingIn
             ) {
                 if (isLoggingIn) {
                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Sign In", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Text("Sign In", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White)
                     }
                 }
             }
@@ -301,12 +303,16 @@ fun LoginScreen(
             Button(
                 onClick = {
                     focusManager.clearFocus()
-                    onNavigate("main")
+                    coroutineScope.launch {
+                        try { Amplify.Auth.signOut() } catch (_: Exception) {}
+                        onNavigate("main")
+                    }
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.07f)),
-                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.1f))
+                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.1f)),
+                enabled = !isLoggingIn
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.Person, contentDescription = null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(14.dp))
@@ -324,13 +330,181 @@ fun LoginScreen(
                 Text("Don't have an account? ", color = Color.White.copy(alpha = 0.4f), fontSize = 13.sp)
                 Text(
                     "Sign up",
-                    color = Color(0xFF007AFF),
+                    color = LoginAccent,
                     fontSize = 13.sp,
-                    modifier = Modifier.clickable { onNavigate("signup") }
+                    modifier = Modifier.clickable(enabled = !isLoggingIn) {
+                        focusManager.clearFocus()
+                        onNavigate("signup")
+                    }
                 )
             }
 
             Spacer(modifier = Modifier.height(52.dp))
         }
+    }
+
+    // Force-change temporary password dialog (matches iOS Login.swift)
+    if (vm.requiresNewPassword) {
+        AlertDialog(
+            onDismissRequest = {
+                newPasswordInput = ""
+                vm.requiresNewPassword = false
+                vm.errorMessage = ""
+            },
+            title = { Text("Update Password", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "Your account has a temporary password. Please create a new permanent password.",
+                        fontSize = 13.sp,
+                        color = Color.White.copy(alpha = 0.75f)
+                    )
+                    OutlinedTextField(
+                        value = newPasswordInput,
+                        onValueChange = { newPasswordInput = it.trimEnd() },
+                        placeholder = { Text("New Password", color = Color.White.copy(alpha = 0.5f)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        visualTransformation = if (newPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            val icon = if (newPasswordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff
+                            IconButton(onClick = { newPasswordVisible = !newPasswordVisible }) {
+                                Icon(icon, contentDescription = if (newPasswordVisible) "Hide password" else "Show password", tint = Color.Gray)
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        colors = fieldColors
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { vm.confirmNewPassword(newPasswordInput) },
+                    enabled = newPasswordInput.isNotEmpty()
+                ) {
+                    Text("Update & Sign In", color = LoginAccent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        newPasswordInput = ""
+                        vm.requiresNewPassword = false
+                        vm.errorMessage = ""
+                    }
+                ) {
+                    Text("Cancel", color = Color.Gray)
+                }
+            },
+            containerColor = LoginFieldBg
+        )
+    }
+
+    // Email Verification Dialog (matches iOS Login.swift verification sheet)
+    if (showVerificationDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isVerifying && !isSendingCode) {
+                    showVerificationDialog = false
+                    verificationCode = ""
+                }
+            },
+            title = { Text("Verify Email", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Enter the 6-digit verification code for $sanitizedEmail.",
+                        fontSize = 13.sp,
+                        color = Color.White.copy(alpha = 0.75f)
+                    )
+                    OutlinedTextField(
+                        value = verificationCode,
+                        onValueChange = { input ->
+                            verificationCode = input.filter { it.isDigit() }.take(6)
+                        },
+                        placeholder = { Text("Verification code", color = Color.White.copy(alpha = 0.5f)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = fieldColors,
+                        enabled = !isVerifying && !isSendingCode
+                    )
+                    if (deliveryMessage.isNotEmpty()) {
+                        Text(deliveryMessage, fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
+                    }
+                    if (verificationError.isNotEmpty()) {
+                        Text(verificationError, fontSize = 12.sp, color = Color.Red)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isVerifying && !isSendingCode && verificationCode.trim().length == 6,
+                    onClick = {
+                        val code = verificationCode.trim()
+                        if (isVerifying || isSendingCode || code.length != 6) return@TextButton
+                        isVerifying = true
+                        verificationError = ""
+                        coroutineScope.launch {
+                            try {
+                                val result = Amplify.Auth.confirmSignUp(sanitizedEmail, code)
+                                if (result.isSignUpComplete) {
+                                    verificationCode = ""
+                                    showVerificationDialog = false
+                                    vm.errorMessage = ""
+                                    isLoggingIn = true
+                                    val ok = vm.signInSync(sanitizedEmail, password)
+                                    isLoggingIn = false
+                                    if (ok) {
+                                        authState.resolveTierSync(hasActiveSubscription = vm.hasActiveSubscription)
+                                        onNavigate("main")
+                                    }
+                                } else {
+                                    verificationError = "Verification incomplete. Please check the code."
+                                }
+                            } catch (e: AuthException) {
+                                verificationError = when (e.cause) {
+                                    is CodeMismatchException -> "That verification code is incorrect. Please try again."
+                                    is ExpiredCodeException -> "Your verification code has expired. Please request a new code."
+                                    else -> e.localizedMessage ?: "Unable to verify your account right now. Please try again."
+                                }
+                            } catch (e: Exception) {
+                                verificationError = e.localizedMessage ?: "Verification failed."
+                            } finally {
+                                isVerifying = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(
+                        if (isVerifying) "Verifying…" else "Verify Email",
+                        color = LoginAccent,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        enabled = !isVerifying && !isSendingCode,
+                        onClick = { requestVerificationCode(sanitizedEmail) }
+                    ) {
+                        Text(if (isSendingCode) "Requesting code…" else "Resend Code", color = Color.White.copy(alpha = 0.75f))
+                    }
+                    TextButton(
+                        enabled = !isVerifying && !isSendingCode,
+                        onClick = {
+                            showVerificationDialog = false
+                            verificationCode = ""
+                        }
+                    ) {
+                        Text("Close", color = Color.Gray)
+                    }
+                }
+            },
+            containerColor = LoginFieldBg
+        )
     }
 }

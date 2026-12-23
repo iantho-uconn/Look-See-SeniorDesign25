@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -69,26 +70,72 @@ fun SignupScreen(
 
     val sanitizedEmail = email.trim().lowercase()
 
-    val signUp: () -> Unit = {
-        isLoading = true
-        message = ""
-        val group = if (isBusinessAccount) "business" else "guest"
-        coroutineScope.launch {
-            try {
-                val result = AuthService.signUp(username, password, sanitizedEmail, group)
-                if (result.isSignUpComplete || result.nextStep.signUpStep == com.amplifyframework.auth.result.step.AuthSignUpStep.CONFIRM_SIGN_UP_STEP) {
-                    vm.pendingUsernameToSave = username
-                    showVerification = true
-                    message = "Code sent! Please check your email."
+    fun friendlySignUpMessage(error: Exception): String {
+        val combined = "${error.localizedMessage.orEmpty()} $error ${error.cause}".lowercase()
+        return when {
+            combined.contains("disposable") || combined.contains("temporary email") ->
+                "Temporary or disposable email addresses aren't allowed. Please use a permanent email address."
+            combined.contains("valid email") || combined.contains("invalid email") ->
+                "Please enter a valid email address."
+            combined.contains("usernameexists") || combined.contains("already exists") ->
+                "An account with this email already exists. Please sign in instead."
+            combined.contains("invalidpassword") || combined.contains("password did not conform") ->
+                "Password must be at least 8 characters with uppercase, lowercase, a number, and a special character."
+            combined.contains("limitexceeded") || combined.contains("toomanyrequests") ->
+                "Too many attempts. Please wait a moment and try again."
+            else -> {
+                var msg = error.localizedMessage?.trim().orEmpty()
+                val marker = "PreSignUp failed with error "
+                val idx = msg.indexOf(marker, ignoreCase = true)
+                if (idx >= 0) msg = msg.substring(idx + marker.length).trim()
+                if (msg.isNotEmpty() && !msg.lowercase().contains("authexception")) {
+                    msg
                 } else {
-                    message = "Account created and verified! Routing to login..."
-                    delay(1200)
-                    onSignupSuccess(sanitizedEmail, isBusinessAccount)
+                    "Could not create your account right now. Please check your details and try again."
                 }
-            } catch (e: Exception) {
-                message = e.localizedMessage ?: "Signup failed."
-            } finally {
-                isLoading = false
+            }
+        }
+    }
+
+    suspend fun completeSignupAndSignIn() {
+        vm.pendingUsernameToSave = username
+        try { Amplify.Auth.signOut() } catch (_: Exception) {}
+        val signedIn = vm.signInSync(sanitizedEmail, password)
+        if (!signedIn) {
+            message = vm.errorMessage.ifEmpty { "Account verified. Please sign in from the login screen." }
+            return
+        }
+        message = if (isBusinessAccount) {
+            "Account verified! Opening business plans..."
+        } else {
+            "Account verified! You are signed in."
+        }
+        delay(650)
+        onSignupSuccess(sanitizedEmail, isBusinessAccount)
+    }
+
+    val signUp: () -> Unit = {
+        if (password != confirmPassword) {
+            message = "Passwords do not match."
+        } else {
+            isLoading = true
+            message = ""
+            val group = if (isBusinessAccount) "business" else "guest"
+            coroutineScope.launch {
+                try {
+                    val result = AuthService.signUp(username, password, sanitizedEmail, group)
+                    if (result.isSignUpComplete) {
+                        completeSignupAndSignIn()
+                    } else {
+                        vm.pendingUsernameToSave = username
+                        showVerification = true
+                        message = "Code sent! Please check your email."
+                    }
+                } catch (e: Exception) {
+                    message = friendlySignUpMessage(e)
+                } finally {
+                    isLoading = false
+                }
             }
         }
     }
@@ -98,12 +145,9 @@ fun SignupScreen(
         message = ""
         coroutineScope.launch {
             try {
-                val result = Amplify.Auth.confirmSignUp(username, verificationCode)
+                val result = Amplify.Auth.confirmSignUp(sanitizedEmail, verificationCode.trim())
                 if (result.isSignUpComplete) {
-                    vm.pendingUsernameToSave = username
-                    message = "Verification successful! Routing to login..."
-                    delay(1500)
-                    onSignupSuccess(sanitizedEmail, isBusinessAccount)
+                    completeSignupAndSignIn()
                 } else {
                     message = "Verification incomplete. Please check the code."
                 }
@@ -173,19 +217,22 @@ fun SignupScreen(
                         OutlinedTextField(
                             value = username,
                             onValueChange = { newValue ->
-                                username = newValue.lowercase().filter { it.isLetterOrDigit() || it == '_' }
+                                username = newValue.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '_' }
                             },
-                            placeholder = { Text("username", color = Color.Gray) },
+                            placeholder = { Text("username", color = Color.White.copy(alpha = 0.6f)) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White,
-                                focusedContainerColor = Color.White.copy(alpha = 0.08f),
-                                unfocusedContainerColor = Color.White.copy(alpha = 0.08f),
+                                disabledTextColor = Color.White.copy(alpha = 0.75f),
+                                focusedContainerColor = Color(0xFF2E2E3D),
+                                unfocusedContainerColor = Color(0xFF2E2E3D),
+                                disabledContainerColor = Color(0xFF2E2E3D).copy(alpha = 0.75f),
                                 focusedBorderColor = Color(0xFF387DFF).copy(alpha = 0.5f),
-                                unfocusedBorderColor = Color.Transparent
+                                unfocusedBorderColor = Color(0xFF387DFF).copy(alpha = 0.3f),
+                                disabledBorderColor = Color(0xFF387DFF).copy(alpha = 0.25f)
                             )
                         )
                     }
@@ -194,7 +241,7 @@ fun SignupScreen(
                         OutlinedTextField(
                             value = email,
                             onValueChange = { email = it },
-                            placeholder = { Text("you@example.com", color = Color.Gray) },
+                            placeholder = { Text("you@example.com", color = Color.White.copy(alpha = 0.6f)) },
                             modifier = Modifier.fillMaxWidth(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                             singleLine = true,
@@ -202,10 +249,13 @@ fun SignupScreen(
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White,
-                                focusedContainerColor = Color.White.copy(alpha = 0.08f),
-                                unfocusedContainerColor = Color.White.copy(alpha = 0.08f),
+                                disabledTextColor = Color.White.copy(alpha = 0.75f),
+                                focusedContainerColor = Color(0xFF2E2E3D),
+                                unfocusedContainerColor = Color(0xFF2E2E3D),
+                                disabledContainerColor = Color(0xFF2E2E3D).copy(alpha = 0.75f),
                                 focusedBorderColor = Color(0xFF387DFF).copy(alpha = 0.5f),
-                                unfocusedBorderColor = Color.Transparent
+                                unfocusedBorderColor = Color(0xFF387DFF).copy(alpha = 0.3f),
+                                disabledBorderColor = Color(0xFF387DFF).copy(alpha = 0.25f)
                             )
                         )
                     }
@@ -214,13 +264,13 @@ fun SignupScreen(
                         OutlinedTextField(
                             value = password,
                             onValueChange = { password = it.trimEnd() },
-                            placeholder = { Text("••••••••", color = Color.Gray) },
+                            placeholder = { Text("••••••••", color = Color.White.copy(alpha = 0.6f)) },
                             modifier = Modifier.fillMaxWidth(),
                             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                             trailingIcon = {
                                 val image = if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff
                                 IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                                    Icon(imageVector = image, contentDescription = if (passwordVisible) "Hide password" else "Show password", tint = Color.Gray)
+                                    Icon(imageVector = image, contentDescription = if (passwordVisible) "Hide password" else "Show password", tint = Color.White.copy(alpha = 0.6f))
                                 }
                             },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -229,10 +279,13 @@ fun SignupScreen(
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White,
-                                focusedContainerColor = Color.White.copy(alpha = 0.08f),
-                                unfocusedContainerColor = Color.White.copy(alpha = 0.08f),
+                                disabledTextColor = Color.White.copy(alpha = 0.75f),
+                                focusedContainerColor = Color(0xFF2E2E3D),
+                                unfocusedContainerColor = Color(0xFF2E2E3D),
+                                disabledContainerColor = Color(0xFF2E2E3D).copy(alpha = 0.75f),
                                 focusedBorderColor = Color(0xFF387DFF).copy(alpha = 0.5f),
-                                unfocusedBorderColor = Color.Transparent
+                                unfocusedBorderColor = Color(0xFF387DFF).copy(alpha = 0.3f),
+                                disabledBorderColor = Color(0xFF387DFF).copy(alpha = 0.25f)
                             )
                         )
                         if (password.isNotEmpty() && !isValidPassword(password)) {
@@ -249,13 +302,13 @@ fun SignupScreen(
                         OutlinedTextField(
                             value = confirmPassword,
                             onValueChange = { confirmPassword = it.trimEnd() },
-                            placeholder = { Text("••••••••", color = Color.Gray) },
+                            placeholder = { Text("Retype your password", color = Color.White.copy(alpha = 0.6f)) },
                             modifier = Modifier.fillMaxWidth(),
                             visualTransformation = if (confirmPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                             trailingIcon = {
                                 val image = if (confirmPasswordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff
                                 IconButton(onClick = { confirmPasswordVisible = !confirmPasswordVisible }) {
-                                    Icon(imageVector = image, contentDescription = if (confirmPasswordVisible) "Hide password" else "Show password", tint = Color.Gray)
+                                    Icon(imageVector = image, contentDescription = if (confirmPasswordVisible) "Hide password" else "Show password", tint = Color.White.copy(alpha = 0.6f))
                                 }
                             },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -264,10 +317,13 @@ fun SignupScreen(
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White,
-                                focusedContainerColor = Color.White.copy(alpha = 0.08f),
-                                unfocusedContainerColor = Color.White.copy(alpha = 0.08f),
+                                disabledTextColor = Color.White.copy(alpha = 0.75f),
+                                focusedContainerColor = Color(0xFF2E2E3D),
+                                unfocusedContainerColor = Color(0xFF2E2E3D),
+                                disabledContainerColor = Color(0xFF2E2E3D).copy(alpha = 0.75f),
                                 focusedBorderColor = Color(0xFF387DFF).copy(alpha = 0.5f),
-                                unfocusedBorderColor = Color.Transparent
+                                unfocusedBorderColor = Color(0xFF387DFF).copy(alpha = 0.3f),
+                                disabledBorderColor = Color(0xFF387DFF).copy(alpha = 0.25f)
                             )
                         )
                         if (confirmPassword.isNotEmpty() && password != confirmPassword) {
@@ -293,7 +349,7 @@ fun SignupScreen(
                             Switch(
                                 checked = isBusinessAccount,
                                 onCheckedChange = { isBusinessAccount = it },
-                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFF007AFF))
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFF387DFF))
                             )
                         }
                     }
@@ -304,19 +360,19 @@ fun SignupScreen(
                     OutlinedTextField(
                         value = verificationCode,
                         onValueChange = { if (it.length <= 6) verificationCode = it },
-                        placeholder = { Text("123456", color = Color.Gray, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
+                        placeholder = { Text("123456", color = Color.White.copy(alpha = 0.6f), modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
                         modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
-                        textStyle = LocalTextStyle.current.copy(textAlign = TextAlign.Center, fontSize = 24.sp, fontWeight = FontWeight.Bold),
+                        textStyle = LocalTextStyle.current.copy(textAlign = TextAlign.Center, fontSize = 24.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace),
                         shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White,
-                            focusedContainerColor = Color.White.copy(alpha = 0.08f),
-                            unfocusedContainerColor = Color.White.copy(alpha = 0.08f),
+                            focusedContainerColor = Color(0xFF2E2E3D),
+                            unfocusedContainerColor = Color(0xFF2E2E3D),
                             focusedBorderColor = Color(0xFF387DFF).copy(alpha = 0.5f),
-                            unfocusedBorderColor = Color.Transparent
+                            unfocusedBorderColor = Color(0xFF387DFF).copy(alpha = 0.3f)
                         )
                     )
                 }
@@ -325,7 +381,7 @@ fun SignupScreen(
             if (message.isNotEmpty()) {
                 Text(
                     message,
-                    color = if (message.contains("successful") || message.contains("verified")) Color.Green else Color.Red,
+                    color = if (message.contains("successful", ignoreCase = true) || message.contains("verified", ignoreCase = true) || message.contains("Code sent", ignoreCase = true)) Color.Green else Color.Red,
                     fontSize = 12.sp,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                 )
@@ -339,7 +395,7 @@ fun SignupScreen(
                 onClick = { if (showVerification) verifyCode() else signUp() },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF), disabledContainerColor = Color(0xFF007AFF).copy(alpha = 0.5f)),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF387DFF), disabledContainerColor = Color(0xFF387DFF).copy(alpha = 0.5f)),
                 enabled = canSubmit && !isLoading
             ) {
                 if (isLoading) {
@@ -356,7 +412,7 @@ fun SignupScreen(
                 TextButton(onClick = { onNavigate("login") }, modifier = Modifier.padding(top = 8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Already have an account?", color = Color.White.copy(alpha = 0.4f), fontSize = 12.sp)
-                        Text("Sign in", color = Color(0xFF007AFF), fontSize = 12.sp)
+                        Text("Sign in", color = Color(0xFF387DFF), fontSize = 12.sp)
                     }
                 }
             }
@@ -369,7 +425,7 @@ fun SignupScreen(
 @Composable
 fun VStackLabel(label: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
+        Text(label, color = Color.White.copy(alpha = 0.9f), fontSize = 12.sp)
         content()
     }
 }

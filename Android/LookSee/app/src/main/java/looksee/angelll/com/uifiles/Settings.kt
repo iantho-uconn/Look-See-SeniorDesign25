@@ -1,5 +1,11 @@
 package looksee.angelll.com.uifiles
 
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.withTimeoutOrNull
+import looksee.angelll.com.detection.LocationManager
+import looksee.angelll.com.detection.LookSeeLocationState
+import looksee.angelll.com.models.ModelService
+
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -87,8 +93,9 @@ class SettingsPresenter {
 }
 
 fun normalizeCloudFrontUrl(rawUrl: String): String {
-    if (rawUrl.isBlank()) return ""
-    return rawUrl
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return ""
+    return trimmed
         .replace("looksee-app-uploads.s3.us-east-1.amazonaws.com", "d1fjsmhmay9z6x.cloudfront.net")
         .replace("looksee-app-uploads.s3.amazonaws.com", "d1fjsmhmay9z6x.cloudfront.net")
 }
@@ -240,13 +247,13 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .size(52.dp)
                                     .clip(CircleShape)
-                                    .background(AppleBlue.copy(alpha = 0.15f)),
+                                    .background(LookSeeBlue.copy(alpha = 0.15f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (vm.profileImageUrl.isNotEmpty()) {
                                     RemoteImage(url = vm.profileImageUrl, modifier = Modifier.fillMaxSize())
                                 } else {
-                                    Icon(Icons.Default.Person, contentDescription = null, tint = AppleBlue, modifier = Modifier.size(32.dp))
+                                    Icon(Icons.Default.Person, contentDescription = null, tint = LookSeeBlue, modifier = Modifier.size(32.dp))
                                 }
                             }
 
@@ -259,7 +266,7 @@ fun SettingsScreen(
                                         color = Color.White
                                     )
                                     if (vm.hasActiveSubscription) {
-                                        Icon(Icons.Default.Verified, contentDescription = "Verified", tint = AppleBlue, modifier = Modifier.size(14.dp))
+                                        Icon(Icons.Default.Verified, contentDescription = "Verified", tint = LookSeeBlue, modifier = Modifier.size(14.dp))
                                     }
                                 }
                                 Text(text = dynamicPlanTitle, fontSize = 14.sp, color = Color.Gray, fontWeight = FontWeight.Medium)
@@ -280,7 +287,7 @@ fun SettingsScreen(
 
                         LookSeeRow(
                             icon = Icons.Default.Business,
-                            iconContainerColor = AppleBlue,
+                            iconContainerColor = LookSeeBlue,
                             title = "Manage My Landmarks",
                             subtitle = "View the landmarks assigned to your account."
                         ) {
@@ -289,7 +296,7 @@ fun SettingsScreen(
                         HorizontalDivider(modifier = Modifier.padding(start = 52.dp), color = Color.White.copy(alpha = 0.1f))
                         LookSeeRow(
                             icon = Icons.Default.History,
-                            iconContainerColor = AppleBlue,
+                            iconContainerColor = LookSeeBlue,
                             title = "Scan History",
                             subtitle = "View your scanned landmarks."
                         ) {
@@ -340,7 +347,7 @@ fun SettingsScreen(
                             val businessSubtitle = if (vm.storeName.isEmpty()) "Update store name and phone number." else vm.storeName
                             LookSeeRow(
                                 icon = Icons.Default.Storefront,
-                                iconContainerColor = AppleBlue,
+                                iconContainerColor = LookSeeBlue,
                                 title = "Business Profile",
                                 subtitle = businessSubtitle
                             ) {
@@ -361,6 +368,15 @@ fun SettingsScreen(
                             HorizontalDivider(modifier = Modifier.padding(start = 52.dp), color = Color.White.copy(alpha = 0.1f))
                         }
                         LookSeeRow(
+                            icon = Icons.Default.Receipt,
+                            iconContainerColor = Color(0xFF4CAF50),
+                            title = "Transaction History",
+                            subtitle = "View payments, plans, and receipts."
+                        ) {
+                            onNavigate("TransactionHistoryView")
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(start = 52.dp), color = Color.White.copy(alpha = 0.1f))
+                        LookSeeRow(
                             icon = Icons.Default.VpnKey,
                             iconContainerColor = Color.Gray,
                             title = "Account & Security",
@@ -380,7 +396,7 @@ fun SettingsScreen(
                     LookSeeCard(modifier = Modifier.padding(horizontal = 16.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Current Plan", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                            Text(dynamicPlanTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = AppleBlue)
+                            Text(dynamicPlanTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = LookSeeBlue)
                         }
                         Spacer(Modifier.height(12.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -403,12 +419,12 @@ fun SettingsScreen(
                                     presenter.showSubscriptionFlow = true
                                 },
                                 modifier = Modifier.weight(1f).height(44.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = AppleBlue.copy(alpha = 0.1f)),
+                                colors = ButtonDefaults.buttonColors(containerColor = LookSeeBlue.copy(alpha = 0.1f)),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text(
                                     if (!vm.hasActiveSubscription) "Sign Up" else "Manage Plan",
-                                    color = AppleBlue,
+                                    color = LookSeeBlue,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -431,7 +447,7 @@ fun SettingsScreen(
                 // 5. GENERAL SETTINGS
                 LookSeeSectionHeader("General")
                 LookSeeCard(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    LookSeeRow(icon = Icons.Default.BugReport, iconContainerColor = AppleBlue, title = "Report a Bug") {
+                    LookSeeRow(icon = Icons.Default.BugReport, iconContainerColor = LookSeeBlue, title = "Report a Bug") {
                         onNavigate("ReportIssueView")
                     }
                     HorizontalDivider(modifier = Modifier.padding(start = 52.dp), color = Color.White.copy(alpha = 0.1f))
@@ -517,7 +533,7 @@ fun SettingsScreen(
                 title = { Text("Privacy Options Unavailable", color = Color.White) },
                 text = { Text("We couldn't open your ad privacy options. Please check your connection and try again.", color = Color.LightGray) },
                 confirmButton = {
-                    TextButton(onClick = { showPrivacyOptionsError = false }) { Text("OK", color = AppleBlue) }
+                    TextButton(onClick = { showPrivacyOptionsError = false }) { Text("OK", color = LookSeeBlue) }
                 },
                 containerColor = Color(0xFF1C1C1E)
             )
@@ -536,7 +552,7 @@ fun SettingsScreen(
                     }) { Text("Sign Out", color = Color.Red) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showSignOutAlert = false }) { Text("Cancel", color = Color(0xFF007AFF)) }
+                    TextButton(onClick = { showSignOutAlert = false }) { Text("Cancel", color = LookSeeBlue) }
                 },
                 containerColor = Color(0xFF1C1C1E)
             )
@@ -649,7 +665,7 @@ fun SubscriptionCancellationScreen(
     val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
 
-    val canConfirm = acknowledgement == "I understand" && !isCancelling && vm.isSignedIn
+    val canConfirm = acknowledgement.trim() == "I understand" && !isCancelling && vm.isSignedIn
 
     LaunchedEffect(Unit) {
         try { vm.fetchUserUsageStats() } catch (_: Exception) {}
@@ -700,10 +716,10 @@ fun SubscriptionCancellationScreen(
                     color = Color.White
                 )
 
-                val expiresAtSeconds = 0L
+                val expiresAtSeconds = vm.subscriptionExpiresAt
 
                 if (completed) {
-                    val cancelMsg = ""
+                    val cancelMsg = vm.cancellationMessage
                     if (cancelMsg.isNotEmpty()) {
                         Text(cancelMsg, color = Color.White, fontSize = 15.sp)
                     }
@@ -718,7 +734,7 @@ fun SubscriptionCancellationScreen(
                     Button(
                         onClick = onDismiss,
                         modifier = Modifier.fillMaxWidth().height(52.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = AppleBlue),
+                        colors = ButtonDefaults.buttonColors(containerColor = LookSeeBlue),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text("Done", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
@@ -780,10 +796,13 @@ fun SubscriptionCancellationScreen(
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = Color.White.copy(alpha = 0.05f),
                             unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
-                            focusedBorderColor = AppleBlue,
+                            disabledContainerColor = Color.White.copy(alpha = 0.05f),
+                            focusedBorderColor = LookSeeBlue,
                             unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
+                            disabledBorderColor = Color.White.copy(alpha = 0.2f),
                             focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
+                            unfocusedTextColor = Color.White,
+                            disabledTextColor = Color.White.copy(alpha = 0.75f)
                         )
                     )
 
@@ -805,10 +824,10 @@ fun SubscriptionCancellationScreen(
                                 }
                                 isCancelling = false
                                 if (success) {
+                                    authState?.resolveTierSync(hasActiveSubscription = vm.hasActiveSubscription)
                                     completed = true
                                 } else if (cancellationError.isEmpty()) {
-                                    val vmErr = ""
-                                    cancellationError = vmErr.ifEmpty { "Could not confirm cancellation. Please try again." }
+                                    cancellationError = vm.cancellationError.ifEmpty { "Could not confirm cancellation. Please try again." }
                                 }
                             }
                         },
@@ -841,7 +860,7 @@ fun SubscriptionCancellationScreen(
                         enabled = !isCancelling,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Keep my plan", color = AppleBlue, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Keep my plan", color = LookSeeBlue, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     }
                 }
             }
@@ -906,7 +925,7 @@ fun GuestPromoCard(presenter: SettingsPresenter, isFullyLoggedIn: Boolean, onNav
             )
             .border(
                 1.dp,
-                Brush.linearGradient(listOf(AppleBlue.copy(alpha = 0.5f), Color.Transparent)),
+                Brush.linearGradient(listOf(LookSeeBlue.copy(alpha = 0.5f), Color.Transparent)),
                 RoundedCornerShape(24.dp)
             )
     ) {
@@ -915,9 +934,9 @@ fun GuestPromoCard(presenter: SettingsPresenter, isFullyLoggedIn: Boolean, onNav
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .shadow(8.dp, CircleShape, ambientColor = AppleBlue, spotColor = AppleBlue)
+                        .shadow(8.dp, CircleShape, ambientColor = LookSeeBlue, spotColor = LookSeeBlue)
                         .clip(CircleShape)
-                        .background(AppleBlue),
+                        .background(LookSeeBlue),
                     contentAlignment = Alignment.Center
                 ) {
                     Text("👑", fontSize = 20.sp, color = Color.White)
@@ -951,7 +970,7 @@ fun GuestPromoCard(presenter: SettingsPresenter, isFullyLoggedIn: Boolean, onNav
                         }
                     },
                     modifier = Modifier.weight(1.3f).height(64.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = AppleBlue),
+                    colors = ButtonDefaults.buttonColors(containerColor = LookSeeBlue),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Text(
@@ -1041,10 +1060,10 @@ fun UserProfileEditSheet(vm: AuthViewModel, onDismiss: () -> Unit) {
                             modifier = Modifier
                                 .size(114.dp)
                                 .clip(CircleShape)
-                                .border(2.dp, Brush.linearGradient(listOf(AppleBlue, Color(0xFF9C27B0))), CircleShape)
+                                .border(2.dp, Brush.linearGradient(listOf(LookSeeBlue, Color(0xFF9C27B0))), CircleShape)
                                 .background(
                                     Brush.linearGradient(
-                                        listOf(AppleBlue.copy(alpha = 0.3f), Color(0xFF9C27B0).copy(alpha = 0.2f))
+                                        listOf(LookSeeBlue.copy(alpha = 0.3f), Color(0xFF9C27B0).copy(alpha = 0.2f))
                                     )
                                 ),
                             contentAlignment = Alignment.Center
@@ -1069,7 +1088,7 @@ fun UserProfileEditSheet(vm: AuthViewModel, onDismiss: () -> Unit) {
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(AppleBlue)
+                                .background(LookSeeBlue)
                                 .border(3.dp, Color(0xFF0F0F1A), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1078,7 +1097,7 @@ fun UserProfileEditSheet(vm: AuthViewModel, onDismiss: () -> Unit) {
                     }
 
                     TextButton(onClick = { showPhotoActionSheet = true }) {
-                        Text("Edit picture", color = AppleBlue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Edit picture", color = LookSeeBlue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -1090,11 +1109,11 @@ fun UserProfileEditSheet(vm: AuthViewModel, onDismiss: () -> Unit) {
                         onValueChange = {
                             draftUsername = it.lowercase(Locale.ROOT).filter { ch -> ch in 'a'..'z' || ch in '0'..'9' || ch == '_' }
                         },
-                        leadingIcon = { Text("@", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = AppleBlue) },
+                        leadingIcon = { Text("@", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = LookSeeBlue) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = Color.White.copy(0.05f),
                             unfocusedContainerColor = Color.White.copy(0.05f),
-                            focusedBorderColor = AppleBlue,
+                            focusedBorderColor = LookSeeBlue,
                             unfocusedBorderColor = Color.White.copy(alpha = 0.1f),
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White
@@ -1142,7 +1161,7 @@ fun UserProfileEditSheet(vm: AuthViewModel, onDismiss: () -> Unit) {
                     },
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = AppleBlue,
+                        containerColor = LookSeeBlue,
                         disabledContainerColor = Color.Gray.copy(alpha = 0.3f)
                     ),
                     shape = RoundedCornerShape(16.dp),
@@ -1220,14 +1239,28 @@ fun UserProfileEditSheet(vm: AuthViewModel, onDismiss: () -> Unit) {
 }
 
 @Composable
-fun RemoteImage(url: String, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
+fun RemoteImage(
+    url: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    fallback: (@Composable () -> Unit)? = null
+) {
     val cloudFrontUrl = remember(url) { normalizeCloudFrontUrl(url) }
-    AsyncImage(
-        model = cloudFrontUrl,
-        contentDescription = null,
-        modifier = modifier,
-        contentScale = contentScale
-    )
+    var loadFailed by remember(cloudFrontUrl) { mutableStateOf(false) }
+    if (cloudFrontUrl.isEmpty() || loadFailed) {
+        fallback?.invoke()
+    } else {
+        AsyncImage(
+            model = cloudFrontUrl,
+            contentDescription = null,
+            modifier = modifier,
+            contentScale = contentScale,
+            onError = { error ->
+                android.util.Log.e("LookSee_Image", "Failed loading $cloudFrontUrl: ${error.result.throwable.message}")
+                loadFailed = true
+            }
+        )
+    }
 }
 
 fun loadBitmapFromUri(context: Context, uri: Uri): Bitmap? {
@@ -1371,8 +1404,26 @@ fun DeepSettingsView(
                     onClick = {
                         isReloading = true
                         coroutineScope.launch {
-                            delay(1500)
-                            ModelAutoRefreshService.shared(context).start()
+                            val autoRefresh = ModelAutoRefreshService.shared(context)
+                            autoRefresh.start()
+                            var reloadedWithFix = false
+                            val locationManager = LocationManager(context)
+                            if (locationManager.hasLocationPermission()) {
+                                locationManager.start()
+                                val ready = withTimeoutOrNull(3_000L) {
+                                    locationManager.state.firstOrNull { it is LookSeeLocationState.Ready }
+                                        as? LookSeeLocationState.Ready
+                                }
+                                locationManager.stop()
+                                if (ready != null) {
+                                    autoRefresh.updateLocation(ready.fix.latitude, ready.fix.longitude)
+                                    ModelService.shared(context).loadModels(ready.fix.latitude, ready.fix.longitude)
+                                    reloadedWithFix = true
+                                }
+                            }
+                            if (!reloadedWithFix) {
+                                autoRefresh.refreshNow()
+                            }
                             isReloading = false
                             showReloadSuccess = true
                             delay(2500)
@@ -1382,7 +1433,7 @@ fun DeepSettingsView(
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (showReloadSuccess) Color.Green else AppleBlue
+                        containerColor = if (showReloadSuccess) Color.Green else LookSeeBlue
                     ),
                     enabled = !isReloading
                 ) {
@@ -1407,7 +1458,7 @@ fun DeepSettingsView(
                 ) {
                     Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(12.dp), tint = Color.Gray)
                     Spacer(Modifier.width(6.dp))
-                    val activeLabel by looksee.angelll.com.detection.Detector.shared(context).currentLabel.collectAsState()
+                    val activeLabel = activeRelease?.displayName
                     Text(
                         if (activeLabel == null) "No Model Loaded" else "Active Model: $activeLabel",
                         fontSize = 12.sp,
@@ -1621,7 +1672,7 @@ fun ModelRow(
             Icon(
                 icon,
                 contentDescription = null,
-                tint = if (isSelected) AppleBlue else Color.Gray,
+                tint = if (isSelected) LookSeeBlue else Color.Gray,
                 modifier = Modifier.size(24.dp)
             )
 
@@ -1631,7 +1682,7 @@ fun ModelRow(
             }
 
             if (isSelected) {
-                Icon(Icons.Default.CheckCircle, contentDescription = "Selected", tint = AppleBlue, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.CheckCircle, contentDescription = "Selected", tint = LookSeeBlue, modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -1712,7 +1763,7 @@ fun BusinessProfileScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .height(56.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AppleBlue),
+                colors = ButtonDefaults.buttonColors(containerColor = LookSeeBlue),
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Text("Edit Profile Details", fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -1739,7 +1790,7 @@ fun BusinessProfileEditSheet(
     var draftName by remember { mutableStateOf(vm.storeName) }
     var draftPhone by remember { mutableStateOf(vm.phoneNumber) }
     var draftBio by remember { mutableStateOf(vm.storeBio) }
-    var draftLogoUrl by remember { mutableStateOf(vm.storeLogoUrl) }
+    var draftLogoUrl by remember { mutableStateOf(normalizeCloudFrontUrl(vm.storeLogoUrl)) }
     var draftWebsite by remember { mutableStateOf(vm.storeWebsite) }
     var draftAddress by remember { mutableStateOf(vm.storeAddress) }
 
@@ -1790,7 +1841,7 @@ fun BusinessProfileEditSheet(
                             enabled = !isSaving
                         ) {
                             if (isSaving) CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color.White)
-                            else Text("Save", fontWeight = FontWeight.Bold, color = AppleBlue)
+                            else Text("Save", fontWeight = FontWeight.Bold, color = LookSeeBlue)
                         }
                     }
                 )
@@ -1813,7 +1864,7 @@ fun BusinessProfileEditSheet(
                             modifier = Modifier
                                 .size(56.dp)
                                 .clip(CircleShape)
-                                .background(AppleBlue.copy(alpha = 0.15f)),
+                                .background(LookSeeBlue.copy(alpha = 0.15f)),
                             contentAlignment = Alignment.Center
                         ) {
                             if (logoBitmap != null) {
@@ -1823,10 +1874,16 @@ fun BusinessProfileEditSheet(
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Crop
                                 )
-                            } else if (draftLogoUrl.isNotEmpty()) {
-                                RemoteImage(url = draftLogoUrl, modifier = Modifier.fillMaxSize())
+                            } else if (normalizeCloudFrontUrl(draftLogoUrl).isNotEmpty()) {
+                                RemoteImage(
+                                    url = draftLogoUrl,
+                                    modifier = Modifier.fillMaxSize(),
+                                    fallback = {
+                                        Icon(Icons.Default.Storefront, contentDescription = null, tint = LookSeeBlue)
+                                    }
+                                )
                             } else {
-                                Icon(Icons.Default.Storefront, contentDescription = null, tint = AppleBlue)
+                                Icon(Icons.Default.Storefront, contentDescription = null, tint = LookSeeBlue)
                             }
                         }
 
@@ -1892,10 +1949,13 @@ fun EditField(
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = Color.White.copy(alpha = 0.05f),
                 unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
+                disabledContainerColor = Color.White.copy(alpha = 0.05f),
                 focusedBorderColor = Color.Transparent,
                 unfocusedBorderColor = Color.Transparent,
+                disabledBorderColor = Color.Transparent,
                 focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White
+                unfocusedTextColor = Color.White,
+                disabledTextColor = Color.White.copy(alpha = 0.75f)
             )
         )
     }

@@ -1,5 +1,7 @@
 package looksee.angelll.com.models
 
+import kotlinx.coroutines.withTimeoutOrNull
+
 import android.content.Context
 import android.util.Base64
 import android.util.Log
@@ -48,8 +50,13 @@ object AppAttestService {
                 .setNonce(nonce)
                 .build()
 
-            val response = integrityManager.requestIntegrityToken(tokenRequest).await()
-            response.token()
+            val response = withTimeoutOrNull(4_000L) {
+                integrityManager.requestIntegrityToken(tokenRequest).await()
+            }
+            if (response == null) {
+                Log.w(TAG, "Play Integrity token request timed out after 4s.")
+            }
+            response?.token()
         } catch (e: IntegrityServiceException) {
             Log.e(TAG, "Play Integrity API error (code=${e.errorCode}): ${e.message}", e)
             if (e.errorCode !in setOf(-3, -12, -17)) {

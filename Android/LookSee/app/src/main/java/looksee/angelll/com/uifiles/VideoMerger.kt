@@ -3,17 +3,24 @@ package looksee.angelll.com.uifiles
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.util.Log
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
-import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 sealed class VideoMergeError(message: String) : Exception(message) {
     object NoClips : VideoMergeError("No video clips were provided to merge.")
@@ -25,6 +32,8 @@ sealed class VideoMergeError(message: String) : Exception(message) {
 }
 
 object VideoMerger {
+
+    private const val MAX_UNCOMPRESSED_BYTES = 20L * 1024L * 1024L
 
     suspend fun mergeAndValidate(
         context: Context,
@@ -38,54 +47,32 @@ object VideoMerger {
         if (clipUris.size == 1) {
             val uri = clipUris[0]
             val durationSeconds = getVideoDurationInSeconds(context, uri)
-
             if (durationSeconds < minimumDuration) {
                 throw VideoMergeError.TooShort(durationSeconds, minimumDuration)
             }
-            return uri
+
+            val fileSize = getFileSizeBytes(context, uri)
+            if (fileSize <= MAX_UNCOMPRESSED_BYTES) {
+                return uri
+            }
+
+            return runCatching {
+                compressSingleClip720p(context, uri)
+            }.onFailure { err ->
+                Log.w("LookSee_VideoMerger", "Single-clip 720p compression failed; using original clip: ${err.message}")
+            }.getOrDefault(uri)
         }
 
-        val outputFilename = "${UUID.randomUUID()}_merged.mp4"
-        val outputFile = File(context.cacheDir, outputFilename)
+        val outputFile = File(context.cacheDir, "${UUID.randomUUID()}_merged.mp4")
         if (outputFile.exists()) outputFile.delete()
 
         val editedMediaItems = clipUris.map { uri ->
             EditedMediaItem.Builder(MediaItem.fromUri(uri)).build()
         }
-
-        // 🚀 THE FIX: Since the camera service records video WITHOUT an audio track,
-        // we use the newer 'withVideoFrom' syntax to prevent crashes/compiler errors!
-        val sequence = androidx.media3.transformer.EditedMediaItemSequence.withVideoFrom(editedMediaItems)
+        val sequence = EditedMediaItemSequence.withVideoFrom(editedMediaItems)
         val composition = Composition.Builder(listOf(sequence)).build()
 
-        val transformer = Transformer.Builder(context)
-            .setVideoMimeType(androidx.media3.common.MimeTypes.VIDEO_H264)
-            .build()
-
-        val outputUri = suspendCancellableCoroutine<Uri> { continuation ->
-            transformer.addListener(object : Transformer.Listener {
-                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    continuation.resume(Uri.fromFile(outputFile))
-                }
-
-                override fun onError(
-                    composition: Composition,
-                    exportResult: ExportResult,
-                    exportException: ExportException
-                ) {
-                    continuation.resumeWithException(
-                        VideoMergeError.ExportFailed(exportException.localizedMessage ?: "Unknown error")
-                    )
-                }
-            })
-
-            transformer.start(composition, outputFile.absolutePath)
-
-            continuation.invokeOnCancellation {
-                transformer.cancel()
-            }
-        }
-
+        val outputUri = runTransformer(context, composition, outputFile)
         val totalSeconds = getVideoDurationInSeconds(context, outputUri)
 
         if (totalSeconds < minimumDuration) {
@@ -96,14 +83,77 @@ object VideoMerger {
         return outputUri
     }
 
-    private fun getVideoDurationInSeconds(context: Context, uri: Uri): Double {
+    private suspend fun compressSingleClip720p(context: Context, uri: Uri): Uri {
+        val outputFile = File(context.cacheDir, "${UUID.randomUUID()}_compressed.mp4")
+        if (outputFile.exists()) outputFile.delete()
+
+        val editedItem = EditedMediaItem.Builder(MediaItem.fromUri(uri))
+            .setEffects(Effects(emptyList(), listOf(Presentation.createForHeight(720))))
+            .build()
+        val sequence = EditedMediaItemSequence.withVideoFrom(listOf(editedItem))
+        val composition = Composition.Builder(listOf(sequence)).build()
+
+        return runTransformer(context, composition, outputFile)
+    }
+
+    private suspend fun runTransformer(
+        context: Context,
+        composition: Composition,
+        outputFile: File,
+    ): Uri = withContext(Dispatchers.Main) {
+        val transformer = Transformer.Builder(context)
+            .setVideoMimeType(MimeTypes.VIDEO_H264)
+            .build()
+
+        suspendCancellableCoroutine { continuation ->
+            transformer.addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    if (continuation.isActive) {
+                        continuation.resume(Uri.fromFile(outputFile))
+                    }
+                }
+
+                override fun onError(
+                    composition: Composition,
+                    exportResult: ExportResult,
+                    exportException: ExportException
+                ) {
+                    if (outputFile.exists()) outputFile.delete()
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(
+                            VideoMergeError.ExportFailed(exportException.localizedMessage ?: "Unknown error")
+                        )
+                    }
+                }
+            })
+
+            transformer.start(composition, outputFile.absolutePath)
+
+            continuation.invokeOnCancellation {
+                transformer.cancel()
+                if (outputFile.exists()) outputFile.delete()
+            }
+        }
+    }
+
+    private suspend fun getFileSizeBytes(context: Context, uri: Uri): Long = withContext(Dispatchers.IO) {
+        if (uri.scheme == "file" || uri.scheme == null) {
+            val path = uri.path ?: return@withContext 0L
+            return@withContext File(path).length()
+        }
+        runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
+        }.getOrDefault(0L)
+    }
+
+    private suspend fun getVideoDurationInSeconds(context: Context, uri: Uri): Double = withContext(Dispatchers.IO) {
         val retriever = MediaMetadataRetriever()
-        return try {
+        try {
             retriever.setDataSource(context, uri)
             val timeStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
             val millis = timeStr?.toLongOrNull() ?: 0L
             millis / 1000.0
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             0.0
         } finally {
             retriever.release()

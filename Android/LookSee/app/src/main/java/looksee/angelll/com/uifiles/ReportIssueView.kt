@@ -121,29 +121,43 @@ fun ReportIssueView(
                     }
                 }
 
-                val success = withContext(Dispatchers.IO) {
+                val submitError = withContext(Dispatchers.IO) {
+                    var conn: java.net.HttpURLConnection? = null
                     try {
+                        val bytes = payload.toString().toByteArray(Charsets.UTF_8)
+                        val securityHeaders = AppAttestService.buildSecurityHeaders(context, bytes)
                         val url = java.net.URL("https://d11vl3v9w133rh.cloudfront.net/support/report")
-                        val conn = url.openConnection() as java.net.HttpURLConnection
-                        conn.requestMethod = "POST"
-                        conn.setRequestProperty("Content-Type", "application/json")
-                        conn.connectTimeout = 15_000
-                        conn.readTimeout = 15_000
-                        conn.doOutput = true
-                        java.io.OutputStreamWriter(conn.outputStream).use { it.write(payload.toString()) }
-                        conn.responseCode in 200..299
+                        conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            setRequestProperty("Content-Type", "application/json")
+                            setRequestProperty("Accept", "application/json")
+                            securityHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+                            connectTimeout = 15_000
+                            readTimeout = 15_000
+                            doOutput = true
+                        }
+                        conn.outputStream.use { it.write(bytes) }
+                        val code = conn.responseCode
+                        if (code in 200..299) {
+                            null
+                        } else {
+                            val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                            val hdrs = conn.headerFields.filterKeys { it != null }.mapValues { (_, v) -> v.firstOrNull().orEmpty() }
+                            LookSeeFailure.http(code, errBody, "Submit report", "SUPPORT", hdrs).message
+                        }
                     } catch (e: Exception) {
-                        e.printStackTrace()
-                        false
+                        LookSeeFailure.local(e, "Submit report", "SUPPORT").message
+                    } finally {
+                        conn?.disconnect()
                     }
                 }
 
-                if (success) {
+                if (submitError == null) {
                     isSuccess = true
                     delay(1800)
                     onDismiss()
                 } else {
-                    errorMessage = "Failed to submit report. Please try again."
+                    errorMessage = submitError
                     isSubmitting = false
                 }
             } catch (e: Exception) {
@@ -187,7 +201,7 @@ fun ReportIssueView(
                         modifier = Modifier.size(72.dp)
                     )
                     Text(
-                        "Report Submitted",
+                        "Report Sent",
                         fontSize = 24.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White

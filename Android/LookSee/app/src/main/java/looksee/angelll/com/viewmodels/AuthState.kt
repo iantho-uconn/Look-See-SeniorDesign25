@@ -34,7 +34,20 @@ class AuthState : ViewModel() {
         }
     }
 
+    fun syncVerifiedTier(isSignedIn: Boolean, hasActiveSubscription: Boolean) {
+        val target = when {
+            !isSignedIn -> UserTier.GUEST
+            hasActiveSubscription -> UserTier.BUSINESS
+            else -> UserTier.AUTHENTICATED
+        }
+        if (_tier.value != target) {
+            _tier.value = target
+        }
+        _isReady.value = true
+    }
+
     suspend fun resolveTierSync(hasActiveSubscription: Boolean = false) {
+        _isReady.value = false
         try {
             val session = Amplify.Auth.fetchAuthSession()
 
@@ -53,7 +66,7 @@ class AuthState : ViewModel() {
                 session
             }
 
-            // 1. Check JWT cognito:groups claim (standard Cognito User Pool group)
+            // 1. Check JWT cognito:groups claim (matches iOS: business-users or admins)
             val inCognitoBusinessGroup = hasBusinessGroupInJwt(refreshedSession)
 
             // 2. Check legacy custom:group attribute
@@ -61,7 +74,8 @@ class AuthState : ViewModel() {
                 val attributes = Amplify.Auth.fetchUserAttributes()
                 attributes.any {
                     it.key.keyString == "custom:group" &&
-                            it.value.equals("business-users", ignoreCase = true)
+                        (it.value.equals("business-users", ignoreCase = true) ||
+                            it.value.equals("admins", ignoreCase = true))
                 }
             } catch (e: Exception) {
                 Log.w("AuthState", "fetchUserAttributes failed: ${e.message}")
@@ -70,14 +84,19 @@ class AuthState : ViewModel() {
 
             val isBusiness = hasActiveSubscription || inCognitoBusinessGroup || inCustomGroupAttr
             _tier.value = if (isBusiness) UserTier.BUSINESS else UserTier.AUTHENTICATED
-
+            _didSignOut.value = false
             Log.i(
                 "AuthState",
                 "resolveTier -> ${_tier.value} (sub=$hasActiveSubscription, jwtGroup=$inCognitoBusinessGroup, customAttr=$inCustomGroupAttr)"
             )
         } catch (e: Exception) {
             Log.e("AuthState", "❌ resolveTier failed: $e")
-            _tier.value = if (hasActiveSubscription) UserTier.BUSINESS else UserTier.AUTHENTICATED
+            val fallbackSignedIn = runCatching { Amplify.Auth.fetchAuthSession().isSignedIn }.getOrDefault(false)
+            _tier.value = when {
+                !fallbackSignedIn -> UserTier.GUEST
+                hasActiveSubscription -> UserTier.BUSINESS
+                else -> UserTier.AUTHENTICATED
+            }
         } finally {
             _isReady.value = true
         }
@@ -94,9 +113,18 @@ class AuthState : ViewModel() {
                 if (parts.size < 2) continue
                 val payloadBytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
                 val payload = JSONObject(String(payloadBytes))
-                val groups = payload.optJSONArray("cognito:groups") ?: continue
-                for (i in 0 until groups.length()) {
-                    if (groups.optString(i).equals("business-users", ignoreCase = true)) {
+
+                val groupsArray = payload.optJSONArray("cognito:groups")
+                if (groupsArray != null) {
+                    for (i in 0 until groupsArray.length()) {
+                        val g = groupsArray.optString(i)
+                        if (g.equals("business-users", ignoreCase = true) || g.equals("admins", ignoreCase = true)) {
+                            return true
+                        }
+                    }
+                } else {
+                    val singleGroup = payload.optString("cognito:groups", "")
+                    if (singleGroup.equals("business-users", ignoreCase = true) || singleGroup.equals("admins", ignoreCase = true)) {
                         return true
                     }
                 }

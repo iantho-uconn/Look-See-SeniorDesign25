@@ -1,5 +1,12 @@
 package looksee.angelll.com.uifiles
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.CancellationException
+
+import looksee.angelll.com.models.ModelAutoRefreshService
+
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
@@ -44,6 +51,7 @@ fun ModelLoadingScreen(
     var failed by remember { mutableStateOf(false) }
     var showLoadingUI by remember { mutableStateOf(false) }
     var hasCompleted by remember { mutableStateOf(false) }
+    var isLoadingModels by remember { mutableStateOf(false) }
 
     fun finishAndContinue(fadeOut: Boolean) {
         if (hasCompleted) return
@@ -56,86 +64,121 @@ fun ModelLoadingScreen(
         }
     }
 
-    val locationPermissionsState = rememberMultiplePermissionsState(
-        listOf(
-            android.Manifest.permission.ACCESS_FINE_LOCATION,
-            android.Manifest.permission.ACCESS_COARSE_LOCATION
-        )
-    )
-
-    LaunchedEffect(locationPermissionsState.allPermissionsGranted) {
-        if (locationManager.hasLocationPermission()) {
+    suspend fun startLoading() {
+        if (hasCompleted || isLoadingModels) return
+        if (!locationManager.hasLocationPermission()) {
+            failed = true
+            statusMessage = "Location access is required to load nearby models. Tap Retry to enable location."
+            return
+        }
+        isLoadingModels = true
+        try {
+            failed = false
+            statusMessage = "Getting your location…"
             locationManager.start()
-        } else {
-            locationPermissionsState.launchMultiplePermissionRequest()
+
+            var attempts = 0
+            while (!hasCompleted && locationManager.state.value !is LookSeeLocationState.Ready) {
+                val current = locationManager.state.value
+                if (current is LookSeeLocationState.Unavailable) {
+                    failed = true
+                    statusMessage = current.message
+                    return
+                }
+                delay(250)
+                attempts++
+                if (attempts > 40) {
+                    failed = true
+                    statusMessage = "Could not get your location. Make sure location access is enabled."
+                    return
+                }
+            }
+
+            if (hasCompleted) return
+
+            val readyState = locationManager.state.value as? LookSeeLocationState.Ready
+            val fix = readyState?.fix
+            if (fix == null) {
+                failed = true
+                statusMessage = "Location unavailable. Please try again."
+                return
+            }
+
+            ModelAutoRefreshService.shared(context).updateLocation(fix.latitude, fix.longitude)
+            statusMessage = "Finding models for your area…"
+            modelService.loadModels(latitude = fix.latitude, longitude = fix.longitude)
+
+            if (hasCompleted) return
+
+            val finalState = modelService.state.value
+            if (finalState is ModelState.Failed) {
+                if (finalState.message.contains("coroutine", ignoreCase = true) ||
+                    finalState.message.contains("cancel", ignoreCase = true)) {
+                    return
+                }
+                failed = true
+                statusMessage = finalState.message
+            } else if (finalState is ModelState.Loaded) {
+                val models = finalState.models
+                when (val reason = modelService.pullReason.value) {
+                    is ModelPullReason.None -> {
+                        finishAndContinue(fadeOut = true)
+                    }
+                    is ModelPullReason.Single -> {
+                        val model = models[0]
+                        statusMessage = "Loaded ${model.name} · Cluster ${model.clusterId}\n${reason.reason}"
+                        delay(500)
+                        finishAndContinue(fadeOut = true)
+                    }
+                    is ModelPullReason.Multiple -> {
+                        val names = models.joinToString { it.name }
+                        val clusterIds = models.map { it.clusterId }.distinct().sorted().joinToString()
+                        statusMessage = "Loaded ${models.size} models: $names\nClusters: $clusterIds"
+                        delay(500)
+                        finishAndContinue(fadeOut = true)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } finally {
+            isLoadingModels = false
         }
     }
 
-    suspend fun startLoading() {
-        if (hasCompleted) return
-        failed = false
-        statusMessage = "Getting your location…"
-
-        var attempts = 0
-        while (!hasCompleted && locationManager.state.value !is LookSeeLocationState.Ready) {
-            delay(500)
-            attempts++
-            if (attempts > 20) {
-                failed = true
-                statusMessage = "Could not get your location. Ensure location access is enabled."
-                return
-            }
-        }
-
-        if (hasCompleted) return
-
-        val readyState = locationManager.state.value as? LookSeeLocationState.Ready
-        val fix = readyState?.fix
-        if (fix == null) {
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            results[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            locationManager.hasLocationPermission()
+        if (granted) {
+            failed = false
+            statusMessage = "Getting your location…"
+            coroutineScope.launch { startLoading() }
+        } else {
             failed = true
-            statusMessage = "Location unavailable. Please try again."
-            return
+            statusMessage = "Location access is required to load nearby models. Tap Retry to allow access."
         }
+    }
 
-        statusMessage = "Finding models for your area…"
-        modelService.loadModels(latitude = fix.latitude, longitude = fix.longitude)
-
-        if (hasCompleted) return
-
-        val finalState = modelService.state.value
-        if (finalState is ModelState.Failed) {
-            if (finalState.message.contains("coroutine", ignoreCase = true) ||
-                finalState.message.contains("cancel", ignoreCase = true)) {
-                return
-            }
-            failed = true
-            statusMessage = finalState.message
-        } else if (finalState is ModelState.Loaded) {
-            val models = finalState.models
-            when (val reason = modelService.pullReason.value) {
-                is ModelPullReason.None -> {
-                    finishAndContinue(fadeOut = true)
-                }
-                is ModelPullReason.Single -> {
-                    val model = models[0]
-                    statusMessage = "Loaded ${model.name} · Cluster ${model.clusterId}\n${reason.reason}"
-                    delay(500)
-                    finishAndContinue(fadeOut = true)
-                }
-                is ModelPullReason.Multiple -> {
-                    val names = models.joinToString { it.name }
-                    val clusterIds = models.map { it.clusterId }.distinct().sorted().joinToString()
-                    statusMessage = "Loaded ${models.size} models: $names\nClusters: $clusterIds"
-                    delay(500)
-                    finishAndContinue(fadeOut = true)
-                }
-            }
-        }
+    DisposableEffect(locationManager) {
+        onDispose { locationManager.close() }
     }
 
     LaunchedEffect(Unit) {
         opacity.animateTo(1f, tween(300))
-        startLoading()
+        if (locationManager.hasLocationPermission()) {
+            startLoading()
+        } else {
+            statusMessage = "Requesting location access…"
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                )
+            )
+        }
     }
 
     Box(
@@ -201,8 +244,18 @@ fun ModelLoadingScreen(
 
                     Button(
                         onClick = {
-                            locationManager.start()
-                            coroutineScope.launch { startLoading() }
+                            if (locationManager.hasLocationPermission()) {
+                                coroutineScope.launch { startLoading() }
+                            } else {
+                                failed = false
+                                statusMessage = "Requesting location access…"
+                                locationPermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    )
+                                )
+                            }
                         },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF387DFF)),

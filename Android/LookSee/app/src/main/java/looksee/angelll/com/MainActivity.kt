@@ -22,6 +22,7 @@ import com.amplifyframework.auth.cognito.AWSCognitoAuthPlugin
 import com.amplifyframework.core.Amplify
 import com.amplifyframework.storage.s3.AWSS3StoragePlugin
 import io.sentry.android.core.SentryAndroid
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import looksee.angelll.com.models.AppAttestService
 import looksee.angelll.com.models.BusinessLandmark
@@ -31,6 +32,11 @@ import looksee.angelll.com.ui.theme.LookSeeTheme
 import looksee.angelll.com.uifiles.*
 import looksee.angelll.com.viewmodels.AuthState
 import looksee.angelll.com.viewmodels.AuthViewModel
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.compose.ui.platform.LocalContext
 
 class MainActivity : ComponentActivity() {
 
@@ -66,6 +72,7 @@ class MainActivity : ComponentActivity() {
         configureSentry()
         AppAttestService.init(applicationContext)
         LookSeeFirebaseMessagingService.ensureNotificationChannel(applicationContext)
+        LookSeeFirebaseMessagingService.handleNotificationIntent(applicationContext, intent)
         requestNotificationPermissionIfNeeded()
 
         AdConsentManager.get(this).start(this)
@@ -80,6 +87,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        LookSeeFirebaseMessagingService.handleNotificationIntent(applicationContext, intent)
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -147,7 +160,8 @@ enum class AppState {
     GuestSignUp,
     ScanHistory,
     BusinessAnalytics,
-    BusinessMediaHistory
+    BusinessMediaHistory,
+    TransactionHistory
 }
 
 @Composable
@@ -157,6 +171,41 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
     var selectedLandmark by remember { mutableStateOf<BusinessLandmark?>(null) }
     val coroutineScope = rememberCoroutineScope()
 
+    val context = LocalContext.current
+
+    DisposableEffect(context) {
+        val pushReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    LookSeeFirebaseMessagingService.ACTION_DUPLICATE_WARNING_PUSH_TAPPED,
+                    LookSeeFirebaseMessagingService.ACTION_MODERATION_PUSH_TAPPED -> {
+                        if (appState != AppState.LoadingModel && !LookSeeFirebaseMessagingService.isBusinessLandmarksVisible) {
+                            appState = AppState.BusinessLandmarks
+                        }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(LookSeeFirebaseMessagingService.ACTION_DUPLICATE_WARNING_PUSH_TAPPED)
+            addAction(LookSeeFirebaseMessagingService.ACTION_MODERATION_PUSH_TAPPED)
+        }
+        ContextCompat.registerReceiver(context, pushReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose {
+            runCatching { context.unregisterReceiver(pushReceiver) }
+        }
+    }
+
+    LaunchedEffect(appState) {
+        if (appState == AppState.Main && !LookSeeFirebaseMessagingService.isBusinessLandmarksVisible) {
+            if (LookSeeFirebaseMessagingService.pendingDuplicateWarningLandmarkId != null ||
+                LookSeeFirebaseMessagingService.pendingModerationNavigation
+            ) {
+                appState = AppState.BusinessLandmarks
+            }
+        }
+    }
+
     LaunchedEffect(didSignOut) {
         if (didSignOut) {
             authState.consumeSignOut()
@@ -165,21 +214,56 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
     }
 
     var settingsStartWithSubscriptions by rememberSaveable { mutableStateOf(false) }
+    var presentBusinessPlansAfterLoad by rememberSaveable { mutableStateOf(false) }
+    var isModelLoadingDone by remember { mutableStateOf(false) }
+    var isAuthResolutionDone by remember { mutableStateOf(false) }
+
+    fun advanceFromLoadingIfReady() {
+        if (!isModelLoadingDone || !isAuthResolutionDone) return
+        isModelLoadingDone = false
+        isAuthResolutionDone = false
+        if (presentBusinessPlansAfterLoad) {
+            presentBusinessPlansAfterLoad = false
+            settingsStartWithSubscriptions = true
+            appState = AppState.Settings
+        } else {
+            appState = AppState.Main
+        }
+    }
+
+    LaunchedEffect(appState, vm.isSignedIn) {
+        if (appState != AppState.Main) return@LaunchedEffect
+        while (true) {
+            if (vm.isSignedIn) {
+                vm.fetchUserUsageStats()
+                if (vm.hasVerifiedSubscriptionStatus) {
+                    authState.syncVerifiedTier(vm.isSignedIn, vm.hasActiveSubscription)
+                }
+            }
+            delay(60_000L)
+        }
+    }
 
     when (appState) {
         AppState.LoadingModel -> {
             LaunchedEffect(Unit) {
-                coroutineScope.launch {
-                    val signedIn = vm.checkSessionSync()
-                    authState.resolveTierSync(hasActiveSubscription = signedIn && vm.hasActiveSubscription)
-                    Log.i("RootView", "✅ Startup auth resolved (signedIn=$signedIn, sub=${vm.hasActiveSubscription})")
+                isModelLoadingDone = false
+                isAuthResolutionDone = false
+                val signedIn = vm.checkSessionSync()
+                authState.resolveTierSync(hasActiveSubscription = signedIn && vm.hasActiveSubscription)
+                if (vm.hasVerifiedSubscriptionStatus) {
+                    authState.syncVerifiedTier(vm.isSignedIn, vm.hasActiveSubscription)
                 }
+                Log.i("RootView", "✅ Startup auth resolved (signedIn=$signedIn, sub=${vm.hasActiveSubscription})")
+                isAuthResolutionDone = true
+                advanceFromLoadingIfReady()
             }
 
             ModelLoadingScreen(
                 onComplete = {
-                    Log.i("RootView", "🧠 Model loading finished/bypassed — advancing to .main")
-                    appState = AppState.Main
+                    Log.i("RootView", "🧠 Model loading finished/bypassed")
+                    isModelLoadingDone = true
+                    advanceFromLoadingIfReady()
                 }
             )
         }
@@ -228,6 +312,7 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
                         "guest_signup" -> appState = AppState.GuestSignUp
                         "HistoryView" -> appState = AppState.ScanHistory
                         "BusinessAnalyticsView" -> appState = AppState.BusinessAnalytics
+                        "TransactionHistoryView" -> appState = AppState.TransactionHistory
                     }
                 }
             )
@@ -284,6 +369,13 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
             }
         }
 
+        AppState.TransactionHistory -> {
+            TransactionHistoryView(
+                vm = vm,
+                onDismiss = { appState = AppState.Settings }
+            )
+        }
+
         AppState.AccountSecurity -> {
             AccountSecurityView(
                 vm = vm,
@@ -303,7 +395,10 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
             GuestSignUpView(
                 vm = vm,
                 initialBusinessAccount = false,
-                onSignupSuccess = { _, _ -> appState = AppState.LoadingModel },
+                onSignupSuccess = { _, wantsBusiness ->
+                    presentBusinessPlansAfterLoad = wantsBusiness
+                    appState = AppState.LoadingModel
+                },
                 onGoToLogin = { appState = AppState.Login },
                 onDismiss = { appState = AppState.Main }
             )
@@ -375,7 +470,10 @@ fun RootView(vm: AuthViewModel, authState: AuthState) {
             SignupScreen(
                 vm = vm,
                 initialBusinessAccount = false,
-                onSignupSuccess = { _, _ -> appState = AppState.LoadingModel },
+                onSignupSuccess = { _, wantsBusiness ->
+                    presentBusinessPlansAfterLoad = wantsBusiness
+                    appState = AppState.LoadingModel
+                },
                 onNavigate = { route ->
                     if (route == "login") appState = AppState.Login
                 }

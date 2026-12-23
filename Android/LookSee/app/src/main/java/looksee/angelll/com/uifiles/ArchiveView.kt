@@ -35,7 +35,8 @@ import looksee.angelll.com.models.OfflineMediaManager
 import looksee.angelll.com.viewmodels.AuthViewModel
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import looksee.angelll.com.ui.theme.AppleBlue
+import looksee.angelll.com.ui.theme.LookSeeBlue
+import looksee.angelll.com.models.UploadFailureDetails
 
 // We extract your color palette constants
 private val backgroundColor = Color(0xFF14141F)
@@ -205,13 +206,13 @@ fun StatusHeader(isUploading: Boolean, count: Int) {
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(if (isUploading) Color.Blue.copy(alpha = 0.2f) else Color.Gray.copy(alpha = 0.2f)),
+                    .background(if (isUploading) LookSeeBlue.copy(alpha = 0.2f) else Color.Gray.copy(alpha = 0.2f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (isUploading) Icons.Default.CloudUpload else Icons.Default.CloudOff,
                     contentDescription = null,
-                    tint = if (isUploading) Color.Blue else Color.Gray,
+                    tint = if (isUploading) LookSeeBlue else Color.Gray,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -277,8 +278,8 @@ fun QueueItemCard(media: ArchivedMedia, onClick: () -> Unit) {
             if (media.isVideo) {
                 Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White)
             } else {
-                val file = offlineManager.getFile(media)
-                val bitmap = BitmapFactory.decodeFile(file.absolutePath)
+                val file = remember(media.id, media.fileName) { offlineManager.getFile(media) }
+                val bitmap = remember(file.absolutePath) { BitmapFactory.decodeFile(file.absolutePath) }
                 if (bitmap != null) {
                     Image(
                         bitmap = bitmap.asImageBitmap(),
@@ -308,15 +309,31 @@ fun QueueItemCard(media: ArchivedMedia, onClick: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(6.dp))
             if (isCurrentlyUploading) {
-                Text("Syncing...", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AppleBlue)
+                Text("Syncing...", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = LookSeeBlue)
                 Spacer(modifier = Modifier.height(6.dp))
                 LinearProgressIndicator(
                     progress = { progress.toFloat() },
-                    color = AppleBlue,
+                    color = LookSeeBlue,
                     trackColor = Color.White.copy(alpha = 0.1f),
                     strokeCap = StrokeCap.Round,
                     modifier = Modifier.fillMaxWidth().height(4.dp)
                 )
+            } else if (!media.lastUploadError.isNullOrBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFFF453A), modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (media.deletionBlocked == true) "Upload blocked" else "Upload failed",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFFF453A)
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(media.lastUploadError, fontSize = 11.sp, color = Color.Gray, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                media.uploadReport?.takeIf { it.isNotBlank() }?.let { report ->
+                    UploadFailureDetails(report = report, modifier = Modifier.padding(top = 4.dp))
+                }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Schedule, contentDescription = null, tint = Color(0xFFFFA500), modifier = Modifier.size(14.dp))
@@ -363,10 +380,10 @@ fun EmptyStateView() {
 fun QueueInfoSheet(onDismiss: () -> Unit) {
     Column(modifier = Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            modifier = Modifier.size(80.dp).clip(CircleShape).background(Color.Blue.copy(alpha = 0.15f)),
+            modifier = Modifier.size(80.dp).clip(CircleShape).background(LookSeeBlue.copy(alpha = 0.15f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.SyncAlt, contentDescription = null, tint = Color.Blue, modifier = Modifier.size(34.dp))
+            Icon(Icons.Default.SyncAlt, contentDescription = null, tint = LookSeeBlue, modifier = Modifier.size(34.dp))
         }
         Spacer(modifier = Modifier.height(24.dp))
         Text("How the Queue Works", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -381,7 +398,7 @@ fun QueueInfoSheet(onDismiss: () -> Unit) {
         Spacer(modifier = Modifier.height(32.dp))
         Button(
             onClick = onDismiss,
-            colors = ButtonDefaults.buttonColors(containerColor = Color.Blue),
+            colors = ButtonDefaults.buttonColors(containerColor = LookSeeBlue),
             modifier = Modifier.fillMaxWidth().height(50.dp),
             shape = RoundedCornerShape(16.dp)
         ) {
@@ -393,7 +410,7 @@ fun QueueInfoSheet(onDismiss: () -> Unit) {
 @Composable
 fun InfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, desc: String) {
     Row(verticalAlignment = Alignment.Top) {
-        Icon(icon, contentDescription = null, tint = Color.Blue, modifier = Modifier.size(24.dp))
+        Icon(icon, contentDescription = null, tint = LookSeeBlue, modifier = Modifier.size(24.dp))
         Spacer(modifier = Modifier.width(16.dp))
         Column {
             Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
@@ -415,7 +432,7 @@ fun QueueDetailSheet(media: ArchivedMedia, onDismiss: () -> Unit, onEdit: () -> 
         Spacer(modifier = Modifier.height(32.dp))
         Button(
             onClick = onEdit,
-            colors = ButtonDefaults.buttonColors(containerColor = Color.Blue),
+            colors = ButtonDefaults.buttonColors(containerColor = LookSeeBlue),
             modifier = Modifier.fillMaxWidth().height(50.dp),
             shape = RoundedCornerShape(16.dp)
         ) {

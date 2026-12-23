@@ -85,13 +85,16 @@ fun AccountSecurityView(
                     fontWeight = FontWeight.Bold
                 ) },
                 navigationIcon = {
-                    IconButton(onClick = { 
-                        if (currentScreen != SecurityScreen.MAIN) {
-                            currentScreen = SecurityScreen.MAIN
-                        } else {
-                            onDismiss()
+                    IconButton(
+                        enabled = !isDeleting,
+                        onClick = {
+                            if (currentScreen != SecurityScreen.MAIN) {
+                                currentScreen = SecurityScreen.MAIN
+                            } else {
+                                onDismiss()
+                            }
                         }
-                    }) {
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
                 },
@@ -184,23 +187,25 @@ fun AccountSecurityView(
                 text = { Text("Are you sure you want to permanently delete your account? This cannot be undone.", color = Color.LightGray) },
                 confirmButton = {
                     TextButton(onClick = {
+                        if (isDeleting) return@TextButton
                         showDeleteAlert = false
                         isDeleting = true
+                        errorMessage = null
                         coroutineScope.launch {
-                            try {
-                                Amplify.Auth.deleteUser()
-                            } catch (e: Exception) {
-                                println("Failed to delete user: ${e.message}")
-                            } finally {
+                            val (success, message) = vm.deleteAccount()
+                            isDeleting = false
+                            if (success) {
                                 vm.signOut()
-                                isDeleting = false
+                                authState.signOut()
                                 onDismiss()
+                            } else {
+                                errorMessage = message ?: "Failed to delete account. Please try again."
                             }
                         }
                     }) { Text("Delete", color = Color.Red, fontWeight = FontWeight.Bold) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showDeleteAlert = false }) { Text("Cancel", color = Color(0xFF007AFF)) }
+                    TextButton(onClick = { showDeleteAlert = false }) { Text("Cancel", color = Color(0xFF387DFF)) }
                 },
                 containerColor = Color(0xFF1C1C1E)
             )
@@ -324,7 +329,7 @@ fun UpdateEmailView(currentEmail: String, onCompleted: () -> Unit, onBack: () ->
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color(0xFF007AFF),
+                            focusedBorderColor = Color(0xFF387DFF),
                             unfocusedBorderColor = Color.Transparent,
                             focusedContainerColor = Color(0xFF1C1C1E),
                             unfocusedContainerColor = Color(0xFF1C1C1E)
@@ -335,7 +340,7 @@ fun UpdateEmailView(currentEmail: String, onCompleted: () -> Unit, onBack: () ->
                         Text("Verify Email")
                     }
                     TextButton(onClick = resendCode, enabled = !isWorking, modifier = Modifier.fillMaxWidth()) {
-                        Text("Resend Code", color = Color(0xFF007AFF))
+                        Text("Resend Code", color = Color(0xFF387DFF))
                     }
                 } else {
                     OutlinedTextField(
@@ -346,7 +351,7 @@ fun UpdateEmailView(currentEmail: String, onCompleted: () -> Unit, onBack: () ->
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color(0xFF007AFF),
+                            focusedBorderColor = Color(0xFF387DFF),
                             unfocusedBorderColor = Color.Transparent,
                             focusedContainerColor = Color(0xFF1C1C1E),
                             unfocusedContainerColor = Color(0xFF1C1C1E)
@@ -458,7 +463,7 @@ fun ChangePasswordView(onBack: () -> Unit) {
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color(0xFF007AFF),
+                            focusedBorderColor = Color(0xFF387DFF),
                             unfocusedBorderColor = Color.Transparent,
                             focusedContainerColor = Color(0xFF1C1C1E),
                             unfocusedContainerColor = Color(0xFF1C1C1E)
@@ -478,7 +483,7 @@ fun ChangePasswordView(onBack: () -> Unit) {
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color(0xFF007AFF),
+                            focusedBorderColor = Color(0xFF387DFF),
                             unfocusedBorderColor = Color.Transparent,
                             focusedContainerColor = Color(0xFF1C1C1E),
                             unfocusedContainerColor = Color(0xFF1C1C1E)
@@ -498,7 +503,7 @@ fun ChangePasswordView(onBack: () -> Unit) {
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color(0xFF007AFF),
+                            focusedBorderColor = Color(0xFF387DFF),
                             unfocusedBorderColor = Color.Transparent,
                             focusedContainerColor = Color(0xFF1C1C1E),
                             unfocusedContainerColor = Color(0xFF1C1C1E)
@@ -569,7 +574,7 @@ fun SettingsRow(title: String, value: String? = null, icon: androidx.compose.ui.
         modifier = Modifier.fillMaxWidth().clickable(enabled = onClick != null) { onClick?.invoke() }.padding(16.dp)
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = Color(0xFF007AFF), modifier = Modifier.padding(end = 12.dp))
+            Icon(icon, contentDescription = null, tint = Color(0xFF387DFF), modifier = Modifier.padding(end = 12.dp))
         }
         Text(title, fontSize = 17.sp, color = Color.White, modifier = Modifier.weight(1f))
         if (value != null) {

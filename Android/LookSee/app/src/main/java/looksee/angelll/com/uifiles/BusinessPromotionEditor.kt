@@ -21,7 +21,7 @@ import looksee.angelll.com.models.BusinessLandmark
 import looksee.angelll.com.models.BusinessPromotion
 import looksee.angelll.com.models.BusinessPromotionEditorContext
 import looksee.angelll.com.models.BusinessPromotionService
-import looksee.angelll.com.ui.theme.AppleBlue
+import looksee.angelll.com.ui.theme.LookSeeBlue
 import looksee.angelll.com.uifiles.LookSeeCard
 import java.time.Instant
 import java.time.LocalDate
@@ -73,6 +73,8 @@ fun BusinessPromotionEditor(
 
             if (cleanedName.isEmpty()) {
                 errorMessage = "Promotion name is required."
+            } else if (endDate.isBefore(startDate)) {
+                errorMessage = "End date cannot be before the start date."
             } else {
                 isSaving = true
                 errorMessage = null
@@ -122,7 +124,7 @@ fun BusinessPromotionEditor(
                 title = { Text(context.navigationTitle, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     TextButton(onClick = onDismiss, enabled = !isSaving) {
-                        Text("Cancel", color = AppleBlue, fontWeight = FontWeight.Medium)
+                        Text("Cancel", color = LookSeeBlue, fontWeight = FontWeight.Medium)
                     }
                 },
                 actions = {
@@ -130,8 +132,8 @@ fun BusinessPromotionEditor(
                         onClick = savePromotion,
                         enabled = !isSaving && name.trim().isNotEmpty()
                     ) {
-                        if (isSaving) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = AppleBlue)
-                        else Text(context.saveButtonTitle, fontWeight = FontWeight.Bold, color = AppleBlue)
+                        if (isSaving) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = LookSeeBlue)
+                        else Text(context.saveButtonTitle, fontWeight = FontWeight.Bold, color = LookSeeBlue)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black, titleContentColor = Color.White)
@@ -244,12 +246,12 @@ fun BusinessPromotionEditor(
                 confirmButton = {
                     TextButton(onClick = {
                         datePickerState.selectedDateMillis?.let {
-                            startDate = Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate()
+                            startDate = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()
                         }
                         showStartDatePicker = false
-                    }) { Text("OK", color = AppleBlue) }
+                    }) { Text("OK", color = LookSeeBlue) }
                 },
-                dismissButton = { TextButton(onClick = { showStartDatePicker = false }) { Text("Cancel", color = AppleBlue) } }
+                dismissButton = { TextButton(onClick = { showStartDatePicker = false }) { Text("Cancel", color = LookSeeBlue) } }
             ) {
                 DatePicker(state = datePickerState)
             }
@@ -262,12 +264,12 @@ fun BusinessPromotionEditor(
                 confirmButton = {
                     TextButton(onClick = {
                         datePickerState.selectedDateMillis?.let {
-                            endDate = Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate()
+                            endDate = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()
                         }
                         showEndDatePicker = false
-                    }) { Text("OK", color = AppleBlue) }
+                    }) { Text("OK", color = LookSeeBlue) }
                 },
-                dismissButton = { TextButton(onClick = { showEndDatePicker = false }) { Text("Cancel", color = AppleBlue) } }
+                dismissButton = { TextButton(onClick = { showEndDatePicker = false }) { Text("Cancel", color = LookSeeBlue) } }
             ) {
                 DatePicker(state = datePickerState)
             }

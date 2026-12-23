@@ -53,7 +53,9 @@ class CheckpointIntegrationTest {
         val result = fixture.engine.process()
 
         assertTrue(result is AutoUploadRunResult.Retry)
-        assertSame(failure, (result as AutoUploadRunResult.Retry).cause)
+        val retryCause = (result as AutoUploadRunResult.Retry).cause
+        assertTrue(retryCause is LookSeeFailure)
+        assertEquals("QUEUE-NET-OFFLINE", (retryCause as LookSeeFailure).code)
         assertEquals(listOf("positive", "negative"), fixture.order)
         assertEquals(listOf(media), fixture.archive.pendingItems())
     }

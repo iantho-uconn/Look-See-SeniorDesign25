@@ -78,7 +78,7 @@ fun AdBannerView(onLoadStateChanged: (Boolean) -> Unit) {
                     .width(320.dp)
                     .height(if (loaded) 50.dp else 0.dp)
                     .clipToBounds()
-                    .background(if (loaded) Color.White else Color.Transparent)
+                    .background(if (loaded) Color.Black else Color.Transparent)
             )
         }
     }

@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -57,11 +58,11 @@ fun BusinessMediaHistoryView(
         containerColor = Color.Black,
         topBar = {
             TopAppBar(
-                title = { Text("Upload History", color = Color.White) },
+                title = { Text("Media History", color = Color.White) },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Black,
                     titleContentColor = Color.White,
-                    navigationIconContentColor = Color(0xFF007AFF)
+                    navigationIconContentColor = Color(0xFF387DFF)
                 ),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -70,8 +71,8 @@ fun BusinessMediaHistoryView(
                 },
                 actions = {
                     IconButton(onClick = { coroutineScope.launch { viewModel.refresh() } }, enabled = !isRefreshing) {
-                        if (isRefreshing) CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = Color(0xFF007AFF))
-                        else Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color(0xFF007AFF))
+                        if (isRefreshing) CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = Color(0xFF387DFF))
+                        else Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color(0xFF387DFF))
                     }
                 }
             )
@@ -79,15 +80,48 @@ fun BusinessMediaHistoryView(
     ) { paddingValues ->
         if (isLoadingInitial) {
             Box(modifier = Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(color = Color(0xFF387DFF))
+                    Text("Loading media history...", color = Color.Gray, fontSize = 13.sp)
+                }
             }
         } else if (errorMessage != null && items.isEmpty()) {
+            val errText = errorMessage.orEmpty()
             Box(modifier = Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(errorMessage!!, color = Color.Red, modifier = Modifier.padding(16.dp))
-                    Button(onClick = { coroutineScope.launch { viewModel.retry() } }) {
-                        Text("Retry")
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 32.dp)
+                ) {
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFFFA500), modifier = Modifier.size(36.dp))
+                    Text("Couldn’t Load History", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Text(errText, color = Color.Gray, fontSize = 13.sp, textAlign = TextAlign.Center)
+                    Button(
+                        onClick = { coroutineScope.launch { viewModel.retry() } },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF387DFF))
+                    ) {
+                        Text("Try Again", color = Color.White, fontWeight = FontWeight.SemiBold)
                     }
+                }
+            }
+        } else if (items.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 32.dp)
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(40.dp))
+                    Text("No Upload History", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Text(
+                        "New positive and negative uploads for this landmark will appear here.",
+                        color = Color.Gray,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         } else {
@@ -137,16 +171,36 @@ fun BusinessMediaHistoryView(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             if (isLoadingMore) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            else Text("Load More", color = Color(0xFF007AFF))
+                            else Text("Load More", color = Color(0xFF387DFF))
                         }
                     }
                 }
 
                 if (errorMessage != null && items.isNotEmpty()) {
+                    val partialErr = errorMessage.orEmpty()
                     item {
-                        Text(errorMessage!!, color = Color.Red, fontSize = 13.sp, modifier = Modifier.padding(8.dp))
-                        Button(onClick = { coroutineScope.launch { viewModel.retry() } }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Retry Loading More")
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF1C1C1E),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFFFA500), modifier = Modifier.size(16.dp))
+                                    Text("Some history could not be loaded", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                }
+                                Text(partialErr, color = Color.Gray, fontSize = 12.sp)
+                                Button(
+                                    onClick = { coroutineScope.launch { viewModel.retry() } },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF387DFF))
+                                ) {
+                                    Text("Retry", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                         }
                     }
                 }
@@ -282,6 +336,8 @@ fun BusinessMediaThumbnail(item: BusinessMediaHistoryItem) {
         contentAlignment = Alignment.Center
     ) {
         val thumb = item.thumbnailUrl
+            ?.replace("looksee-app-uploads.s3.us-east-1.amazonaws.com", "d1fjsmhmay9z6x.cloudfront.net")
+            ?.replace("looksee-app-uploads.s3.amazonaws.com", "d1fjsmhmay9z6x.cloudfront.net")
         if (!thumb.isNullOrEmpty()) {
             AsyncImage(
                 model = thumb,
@@ -319,7 +375,7 @@ fun BusinessMediaThumbnail(item: BusinessMediaHistoryItem) {
 fun BusinessMediaStatusBadge(item: BusinessMediaHistoryItem) {
     val statusColor = when (item.lifecycleState) {
         BusinessMediaLifecycleState.READY -> Color(0xFF34C759)
-        BusinessMediaLifecycleState.PROCESSING -> Color(0xFF007AFF)
+        BusinessMediaLifecycleState.PROCESSING -> Color(0xFF387DFF)
         BusinessMediaLifecycleState.FAILED -> Color.Red
         BusinessMediaLifecycleState.UNKNOWN -> Color.Gray
     }
